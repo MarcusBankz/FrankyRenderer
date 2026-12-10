@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <commctrl.h>
 #include "UI/MenuTheme.h"
 #include "UI/Translation.h"
 
@@ -14,7 +15,38 @@
 class ChoicePopup
 {
   public:
-    std::vector<std::wstring> labels, descriptions;
+    std::vector<std::wstring> labels, descriptions, hoverHelp;
+    HWND tooltip = nullptr;
+    int hoverIndex = -1;
+    void HideHelp()
+    {
+        if(window) KillTimer(window, 41);
+        if(tooltip) { DestroyWindow(tooltip); tooltip=nullptr; }
+        hoverIndex=-1;
+    }
+    void HoverHelp(int index)
+    {
+        if(index==hoverIndex) return;
+        HideHelp();
+        if(index>=0 && index<int(hoverHelp.size()) && !hoverHelp[index].empty())
+        { hoverIndex=index; SetTimer(window,41,2000,nullptr); }
+    }
+    void ShowHelp()
+    {
+        KillTimer(window,41);
+        if(hoverIndex<0 || hoverIndex>=int(hoverHelp.size())) return;
+        POINT p={}; GetCursorPos(&p);
+        if(WindowFromPoint(p)!=window) return;
+        tooltip=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,
+            WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,window,nullptr,nullptr,nullptr);
+        if(!tooltip) return;
+        TOOLINFOW ti={sizeof(ti)}; ti.uFlags=TTF_TRACK|TTF_ABSOLUTE; ti.hwnd=window; ti.uId=1;
+        ti.lpszText=hoverHelp[hoverIndex].data();
+        SendMessageW(tooltip,TTM_ADDTOOLW,0,LPARAM(&ti));
+        SendMessageW(tooltip,TTM_SETMAXTIPWIDTH,0,320);
+        SendMessageW(tooltip,TTM_TRACKPOSITION,0,MAKELPARAM(p.x+16,p.y+22));
+        SendMessageW(tooltip,TTM_TRACKACTIVATE,TRUE,LPARAM(&ti));
+    }
     HWND window = nullptr;
     int selected = -1, active = 0, first = 0, rows = 12, rowHeight = 32;
     // Width of the tick column, the same for rows with and without descriptions.
@@ -25,6 +57,7 @@ class ChoicePopup
     std::function<bool(int)> isChecked;
     void Choose(int index)
     {
+        HideHelp();
         if (onChoose && !onChoose(index)) { InvalidateRect(window, nullptr, FALSE); return; }
         selected = index; done = true;
     }
@@ -33,6 +66,7 @@ class ChoicePopup
 
     void Scroll(int amount)
     {
+        HideHelp();
         first = std::clamp(first + amount, 0, std::max(0, int(labels.size()) - rows));
         if (window)
             InvalidateRect(window, nullptr, FALSE);
@@ -214,8 +248,14 @@ class ChoicePopup
             }
             return 0;
         }
+        case WM_TIMER:
+            if(wp==41) { self->ShowHelp(); return 0; }
+            break;
+        case WM_MOUSELEAVE:
+            self->HideHelp(); return 0;
         case WM_MOUSEMOVE:
         {
+            TRACKMOUSEEVENT tracking={sizeof(tracking),TME_LEAVE,hwnd,0}; TrackMouseEvent(&tracking);
             const int y = GET_Y_LPARAM(lp), x = GET_X_LPARAM(lp);
             if (self->dragOffset >= 0)
             {
@@ -229,12 +269,14 @@ class ChoicePopup
                      y < 1 + self->rows * self->rowHeight)
             {
                 const int hovered = std::min(int(self->labels.size()) - 1, self->first + (y - 1) / self->rowHeight);
+                self->HoverHelp(hovered);
                 if (hovered != self->active)
                 {
                     self->active = hovered;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
+            else self->HideHelp();
             return 0;
         }
         case WM_LBUTTONUP:
@@ -382,6 +424,7 @@ class ChoicePopup
             }
             const int result = selected;
             tracking = false;
+            HideHelp();
             if (GetCapture() == window)
                 ReleaseCapture();
             DestroyWindow(window);

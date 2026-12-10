@@ -865,13 +865,61 @@ class Direct2DHostWindow
         {
             ChoicePopup root;
             root.labels = {L"Sort by  ›", L"Filter by Category  ›", L"Filter by Stage  ›", L"Filter by Status  ›", L"Reset all filters", L"Done"};
+            root.hoverHelp = {L"Change visual list order without changing the rendering chain.", L"Filter by shader purpose.", L"Filter by declared processing hooks.", L"Filter by enabled or disabled state.", L"Clear all filters and restore default sorting.", L"Close the filter menu."};
             const int group = root.Show(m_hwnd, anchor, Scale());
             if (!*alive || group < 0 || group == 5) return;
             if (group == 4) { apply(500); continue; }
             ChoicePopup sub;
             sub.labels.push_back(L"‹ Back");
             std::vector<UINT> ids = {0};
-            auto add = [&](const wchar_t* name, UINT cmd) { sub.labels.push_back(name); ids.push_back(cmd); };
+            const auto candidates = FilteredShaders(group);
+            auto count = [&](UINT cmd) {
+                int n=0;
+                for (int id : candidates)
+                {
+                    bool match = true;
+                    if(cmd>=200 && cmd<200+std::size(CategoryFilters)) match=bool(CategoryMask(id)&(1UL<<(cmd-200)));
+                    else if(cmd>=300 && cmd<308) match=bool(StageMask(id)&(1UL<<(cmd-300)));
+                    else if(cmd==401 || cmd==402) match=(m_pSettings->userShaders.shaders[id].enabled!=0)==(cmd==401);
+                    n += match;
+                }
+                return n;
+            };
+            const wchar_t* stageHelp[] = {
+                L"Incoming RGB, alpha or XYZ data before later processing.",
+                L"Brightness information, independently of color.",
+                L"Color information, including scaled chroma or alpha hooks.",
+                L"Reconstructed image at native, main, linear or sigmoid hooks.",
+                L"Immediately before the main scaling kernel.",
+                L"Immediately after the main scaling kernel.",
+                L"Final scaled, pre-output or output image.",
+                L"No recognized processing hook was found."};
+            const wchar_t* categoryHelp[] = {
+                L"Enhances edges and fine detail.", L"Reduces unwanted artifacts near edges.",
+                L"Processes color components.", L"Reduces unwanted image noise.", L"Reduces visible color or brightness bands.",
+                L"Enhances detail or local contrast.", L"Increases image resolution.", L"Upscales animation and line art.",
+                L"Reduces image resolution.", L"No category has been assigned.", L"Increases color-plane resolution.",
+                L"Reduces halos around edges.", L"Reduces ringing near sharp transitions.", L"Reduces jagged edges.",
+                L"Reduces compression block artifacts.", L"Enhances fine image detail.", L"Adjusts image contrast.",
+                L"Corrects color appearance.", L"Reduces unwanted visual artifacts.", L"Adds or manages film grain.",
+                L"Smooths or blurs image detail.", L"Applies creative or specialized visual effects."};
+            const wchar_t* sortHelp[] = {L"Alphabetical by display name.",L"Reverse alphabetical by display name.",
+                L"Groups by primary category.",L"Groups by earliest processing stage.",
+                L"Shows enabled shaders first.",L"Shows disabled shaders first."};
+            sub.hoverHelp.push_back(L"Return to the filter menu.");
+            auto add = [&](const wchar_t* name, UINT cmd) {
+                std::wstring label = name;
+                if(group!=0) label += L"  (" + std::to_wstring(count(cmd)) + L")";
+                sub.labels.push_back(label); ids.push_back(cmd);
+                std::wstring help;
+                if(cmd>=100 && cmd<106) help=sortHelp[cmd-100];
+                else if(cmd>=200 && cmd<200+std::size(CategoryFilters)) help=categoryHelp[cmd-200];
+                else if(cmd>=300 && cmd<308) help=stageHelp[cmd-300];
+                else if(cmd==401) help=L"Shaders whose enable switch is on.";
+                else if(cmd==402) help=L"Shaders whose enable switch is off.";
+                else help=L"Clear this filter dimension and show all matching shaders.";
+                sub.hoverHelp.push_back(help);
+            };
             if (group == 0)
             {
                 const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)"};
@@ -1008,7 +1056,7 @@ class Direct2DHostWindow
     }
     int m_unfilteredShaderOffset = 0;
     D2D1_RECT_F m_shaderSearchBox = {};
-    std::vector<int> FilteredShaders() const
+    std::vector<int> FilteredShaders(int ignoredGroup = -1) const
     {
         auto ids = ShaderListOrder();
         std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
@@ -1021,9 +1069,9 @@ class Direct2DHostWindow
             std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
             if (name.find(q) == name.npos) return true;
             const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
-            if (m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
-            if (m_shaderStages && !(m_shaderStages & StageMask(id))) return true;
-            return m_shaderCategories && !(m_shaderCategories & CategoryMask(id));
+            if (ignoredGroup != 3 && m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
+            if (ignoredGroup != 2 && m_shaderStages && !(m_shaderStages & StageMask(id))) return true;
+            return ignoredGroup != 1 && m_shaderCategories && !(m_shaderCategories & CategoryMask(id));
         });
         if (m_shaderSort == 1) std::reverse(ids.begin(), ids.end());
         else if (m_shaderSort >= 2)

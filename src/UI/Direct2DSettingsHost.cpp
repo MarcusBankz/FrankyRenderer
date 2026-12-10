@@ -25,6 +25,10 @@
 #include <windowsx.h>
 #include <cerrno>
 #include "UI/ChoicePopup.h"
+#include <shellapi.h>
+#include <uxtheme.h>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "uxtheme.lib")
 #include "Renderer/StatisticsWindowPreferences.h"
 
 #pragma comment(lib, "d2d1.lib")
@@ -952,6 +956,40 @@ class Direct2DHostWindow
         }
     }
     // Metadata editor is independent of the shader file and renderer settings.
+    static std::wstring ShaderSearchUrl(const std::string& filename, bool github)
+    {
+        const std::string query = github ? filename : filename + " mpv GLSL shader";
+        const char hex[] = "0123456789ABCDEF";
+        std::wstring url = github ? L"https://github.com/search?type=code&q=" : L"https://www.google.com/search?q=";
+        for (unsigned char c : query)
+        {
+            if ((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~')
+                url += wchar_t(c);
+            else { url += L'%'; url += wchar_t(hex[c>>4]); url += wchar_t(hex[c&15]); }
+        }
+        return url;
+    }
+    static void SearchShaderFile(HWND owner, const std::string& filename, bool github)
+    {
+        const auto url = ShaderSearchUrl(filename, github);
+        if (INT_PTR(ShellExecuteW(owner,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            MessageBoxW(owner,L"Could not open the default browser.",L"Shader search",MB_OK|MB_ICONWARNING);
+    }
+    static bool CopyShaderFile(HWND owner, const std::string& filename)
+    {
+        const auto value=CustomShaders::Wide(filename);
+        const size_t bytes=(value.size()+1)*sizeof(wchar_t);
+        HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,bytes);
+        if(!memory) return false;
+        void* data=GlobalLock(memory);
+        if(!data) { GlobalFree(memory); return false; }
+        memcpy(data,value.c_str(),bytes); GlobalUnlock(memory);
+        if(!OpenClipboard(owner)) { GlobalFree(memory); return false; }
+        const bool success=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,memory)!=nullptr;
+        CloseClipboard();
+        if(!success) GlobalFree(memory);
+        return success;
+    }
     void EditShaderMetadata(int id)
     {
         if (!ShaderListed(id)) return;
@@ -959,7 +997,10 @@ class Direct2DHostWindow
         struct Editor
         {
             HWND window = nullptr, fields[4] = {}, category = nullptr;
-            HFONT font = nullptr;
+            HFONT font = nullptr, headingFont = nullptr;
+            HBRUSH background = nullptr, input = nullptr;
+            HWND copy = nullptr;
+            std::string filename;
             bool done = false, accepted = false;
             static LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             {
@@ -971,6 +1012,45 @@ class Direct2DHostWindow
                     SetWindowLongPtrW(w, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
                 }
                 if (!self) return DefWindowProcW(w, msg, wp, lp);
+                const auto palette=CurrentMenuPalette();
+                if(msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX || msg==WM_CTLCOLORBTN)
+                {
+                    HDC dc=reinterpret_cast<HDC>(wp);
+                    const bool field=msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX;
+                    SetTextColor(dc,MenuColorRef(palette.textMain));
+                    SetBkColor(dc,MenuColorRef(field?palette.input:palette.app));
+                    return reinterpret_cast<LRESULT>(field?self->input:self->background);
+                }
+                if(msg==WM_ERASEBKGND)
+                {
+                    RECT r={}; GetClientRect(w,&r); FillRect(reinterpret_cast<HDC>(wp),&r,self->background); return 1;
+                }
+                if(msg==WM_DRAWITEM)
+                {
+                    const auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+                    if(draw && draw->CtlType==ODT_BUTTON)
+                    {
+                        const bool save=draw->CtlID==IDOK, down=(draw->itemState&ODS_SELECTED)!=0;
+                        HBRUSH brush=CreateSolidBrush(MenuColorRef(save?palette.accent:(down?palette.activeBg:palette.input)));
+                        FillRect(draw->hDC,&draw->rcItem,brush); DeleteObject(brush);
+                        SetBkMode(draw->hDC,TRANSPARENT);
+                        SetTextColor(draw->hDC,MenuColorRef(save?palette.app:palette.textMain));
+                        wchar_t text[128]={}; GetWindowTextW(draw->hwndItem,text,128);
+                        RECT r=draw->rcItem; DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                        if(draw->itemState&ODS_FOCUS) { InflateRect(&r,-3,-3); DrawFocusRect(draw->hDC,&r); }
+                        return TRUE;
+                    }
+                }
+                if(msg==WM_TIMER && wp==51) { KillTimer(w,51); SetWindowTextW(self->copy,L"Copy"); return 0; }
+                if(msg==WM_COMMAND && LOWORD(wp)>=301 && LOWORD(wp)<=303)
+                {
+                    if(LOWORD(wp)==301)
+                    {
+                        if(Direct2DHostWindow::CopyShaderFile(w,self->filename)) { SetWindowTextW(self->copy,L"Copied!"); SetTimer(w,51,1200,nullptr); }
+                    }
+                    else Direct2DHostWindow::SearchShaderFile(w,self->filename,LOWORD(wp)==303);
+                    return 0;
+                }
                 if (msg == WM_COMMAND && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL))
                 {
                     self->accepted = LOWORD(wp) == IDOK;
@@ -981,6 +1061,7 @@ class Direct2DHostWindow
                 return DefWindowProcW(w, msg, wp, lp);
             }
         } ed;
+        ed.filename=ShaderCatalog[id].file;
         HMODULE module = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&Editor::Proc), &module);
@@ -988,24 +1069,44 @@ class Direct2DHostWindow
         cls.lpfnWndProc = Editor::Proc; cls.hInstance = module;
         cls.lpszClassName = L"FrankyShaderMetadataEditor";
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        cls.hbrBackground = nullptr;
         if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
         HWND owner = GetAncestor(m_hwnd, GA_ROOT);
         RECT bounds = {}; GetWindowRect(owner, &bounds);
-        const int width = 560, height = 650;
+        const auto palette=CurrentMenuPalette();
+        ed.background=CreateSolidBrush(MenuColorRef(palette.app));
+        ed.input=CreateSolidBrush(MenuColorRef(palette.input));
+        const int width = 560, height = 750;
         ed.window = CreateWindowExW(WS_EX_DLGMODALFRAME, cls.lpszClassName, L"Edit Shader Information",
             WS_POPUP | WS_CAPTION | WS_SYSMENU, bounds.left + ((bounds.right-bounds.left)-width)/2,
             bounds.top + ((bounds.bottom-bounds.top)-height)/2, width, height, owner, nullptr, module, &ed);
-        if (!ed.window) return;
-        ed.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        if (!ed.window) { DeleteObject(ed.background); DeleteObject(ed.input); return; }
+        const BOOL dark=!palette.light;
+        DwmSetWindowAttribute(ed.window,20,&dark,sizeof(dark));
+        const COLORREF caption=MenuColorRef(palette.app), textColor=MenuColorRef(palette.textMain);
+        DwmSetWindowAttribute(ed.window,35,&caption,sizeof(caption));
+        DwmSetWindowAttribute(ed.window,36,&textColor,sizeof(textColor));
+        ed.font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,MenuGdiFont());
+        ed.headingFont=CreateFontW(-21,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,MenuGdiFont());
         const auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h, int control) {
             HWND result = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x,y,w,h,ed.window,
                 reinterpret_cast<HMENU>(INT_PTR(control)),module,nullptr);
-            SendMessageW(result, WM_SETFONT, WPARAM(ed.font), TRUE); return result;
+            SendMessageW(result, WM_SETFONT, WPARAM(ed.font), TRUE);
+            if(!palette.light) SetWindowTheme(result,L"DarkMode_Explorer",nullptr);
+            return result;
         };
+        const auto heading=ShaderDisplayName(id);
+        HWND headingControl=child(L"STATIC",heading.c_str(),SS_NOPREFIX,12,10,520,28,0);
+        SendMessageW(headingControl,WM_SETFONT,WPARAM(ed.headingFont),TRUE);
+        child(L"STATIC",L"Original filename  \U0001F512",SS_NOPREFIX,12,41,520,20,0);
+        const auto file=CustomShaders::Wide(ed.filename);
+        child(L"EDIT",file.c_str(),WS_BORDER|ES_READONLY|ES_AUTOHSCROLL,12,63,428,26,304);
+        ed.copy=child(L"BUTTON",L"Copy",WS_TABSTOP|BS_OWNERDRAW,447,63,85,26,301);
+        child(L"BUTTON",L"Search Online",WS_TABSTOP|BS_OWNERDRAW,12,96,255,28,302);
+        child(L"BUTTON",L"Search GitHub",WS_TABSTOP|BS_OWNERDRAW,277,96,255,28,303);
         const wchar_t* labels[] = {L"Display name (blank = original)", L"Description (blank = original)", L"Personal notes", L"Reference URL"};
         const std::wstring values[] = {note.name, note.description, note.notes, note.url};
-        const int ys[] = {12, 66, 166, 266}, hs[] = {25, 72, 72, 25};
+        const int ys[] = {138, 192, 278, 364}, hs[] = {25, 60, 60, 25};
         for (int i=0; i<4; ++i)
         {
             child(L"STATIC",labels[i],0,12,ys[i],520,20,0);
@@ -1013,16 +1114,16 @@ class Direct2DHostWindow
                 ((i==1||i==2)?ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL:0),12,ys[i]+22,520,hs[i],100+i);
             SendMessageW(ed.fields[i],EM_SETLIMITTEXT, i==0?100:1800,0);
         }
-        child(L"STATIC",L"Categories (select multiple; none = original)",0,12,320,520,20,0);
+        child(L"STATIC",L"Categories (select multiple; none = original)",0,12,418,520,20,0);
         ed.category = child(L"LISTBOX",L"",WS_BORDER|WS_TABSTOP|WS_VSCROLL|LBS_MULTIPLESEL|LBS_NOINTEGRALHEIGHT,
-            12,342,520,202,200);
+            12,440,520,202,200);
         for(int i=0;i<int(std::size(CategoryFilters));++i)
         {
             SendMessageW(ed.category,LB_ADDSTRING,0,LPARAM(CategoryFilters[i]));
             if(note.categories & (1UL<<i)) SendMessageW(ed.category,LB_SETSEL,TRUE,i);
         }
-        child(L"BUTTON",L"Save",WS_TABSTOP|BS_DEFPUSHBUTTON,350,560,85,28,IDOK);
-        child(L"BUTTON",L"Cancel",WS_TABSTOP,445,560,85,28,IDCANCEL);
+        child(L"BUTTON",L"Save",WS_TABSTOP|BS_OWNERDRAW,350,656,85,28,IDOK);
+        child(L"BUTTON",L"Cancel",WS_TABSTOP|BS_OWNERDRAW,445,656,85,28,IDCANCEL);
         const auto alive = m_alive;
         EnableWindow(owner,FALSE); ShowWindow(ed.window,SW_SHOW); SetFocus(ed.fields[0]);
         MSG msg = {};
@@ -1052,6 +1153,7 @@ class Direct2DHostWindow
             InvalidateRect(m_hwnd,nullptr,FALSE);
         }
         DestroyWindow(ed.window);
+        DeleteObject(ed.font); DeleteObject(ed.headingFont); DeleteObject(ed.background); DeleteObject(ed.input);
         if(IsWindow(owner)) { EnableWindow(owner,TRUE); SetActiveWindow(owner); }
     }
     int m_unfilteredShaderOffset = 0;
@@ -5051,12 +5153,18 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                 if (h.type == HitRegion::ShaderItem && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom)
                 {
                     const int id = h.pageIndex;
-                    HMENU menu = CreatePopupMenu();
-                    AppendMenuW(menu, MF_STRING, 1, L"Edit Shader Information");
-                    POINT p = {GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}; ClientToScreen(hwnd,&p);
-                    const UINT cmd = TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);
-                    DestroyMenu(menu);
-                    if(cmd==1) pThis->EditShaderMetadata(id);
+                    pThis->HideShaderTooltip();
+                    const auto alive=pThis->m_alive;
+                    const std::string file=ShaderCatalog[id].file;
+                    POINT p={GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}; ClientToScreen(hwnd,&p);
+                    RECT anchor={p.x,p.y,p.x+1,p.y+1};
+                    ChoicePopup menu;
+                    menu.labels={L"Edit Shader Information",L"Search Online",L"Search GitHub",L"Copy Shader Filename"};
+                    const int cmd=menu.Show(hwnd,anchor,pThis->Scale());
+                    if(!*alive) return 0;
+                    if(cmd==0) pThis->EditShaderMetadata(id);
+                    else if(cmd==1||cmd==2) SearchShaderFile(hwnd,file,cmd==2);
+                    else if(cmd==3) CopyShaderFile(hwnd,file);
                     break;
                 }
         }

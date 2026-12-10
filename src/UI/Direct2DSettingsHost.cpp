@@ -25,6 +25,7 @@
 #include <windowsx.h>
 #include <cerrno>
 #include "UI/ChoicePopup.h"
+#include "Renderer/StatisticsWindowPreferences.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -292,6 +293,7 @@ struct HitRegion
         ResetValue,
         Scrollbar,
         ShaderRows,
+        ShaderRowsValue,
         ShaderItem,
         ShaderToggle,
         TabClose,
@@ -714,7 +716,9 @@ class Direct2DHostWindow
     float m_scrollY = 0.0f;
     float m_maxScrollY = 0.0f;
     // Rows of the shader list shown at once.
-    static constexpr int MinShaderListRows = 7, MaxShaderListRows = 30;
+    static int MaxShaderListRows() { return std::max(1, ShaderListedCount()); }
+    static int MinShaderListRows() { return std::min(7, MaxShaderListRows()); }
+    bool m_editingShaderRows = false;
     int ShaderListRows = 15;
     int m_selectedShader = 0, m_shaderOffset = 0;
     int m_scrollDrag = 0;
@@ -725,7 +729,8 @@ class Direct2DHostWindow
 
     void SetShaderRows(int rows)
     {
-        ShaderListRows = std::clamp(rows, MinShaderListRows, MaxShaderListRows);
+        ShaderListRows = std::clamp(rows, MinShaderListRows(), MaxShaderListRows());
+        StatisticsWindowPreferences::Write(L"MainShaderRows", DWORD(ShaderListRows));
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, ShaderListedCount() - ShaderListRows));
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -736,7 +741,7 @@ class Direct2DHostWindow
         if (width <= 0.f)
             return;
         const float fraction = std::clamp((x - m_shaderRowsTrack.left) / width, 0.f, 1.f);
-        SetShaderRows(MinShaderListRows + int(std::round(fraction * (MaxShaderListRows - MinShaderListRows))));
+        SetShaderRows(MinShaderListRows() + int(std::round(fraction * (MaxShaderListRows() - MinShaderListRows()))));
     }
 
     void DrawScrollbar(D2D1_RECT_F track, float offset, float extent, float viewport, int target);
@@ -782,6 +787,7 @@ class Direct2DHostWindow
         m_editing = EditTarget();
         if (!m_editing.empty())
             LoadEditTarget();
+        ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(L"MainShaderRows", 15), 1UL, 128UL));
         InitPages();
         RestorePosition();
         InitD2D();
@@ -1769,6 +1775,7 @@ void Direct2DHostWindow::Render()
     m_shaderList = {};
     if (!isSearching && m_pages[m_activePage].name == L"Shaders")
     {
+        ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
         constexpr float rowsHeaderHeight = 38.f;
         m_shaderList = D2D1::RectF(
             contentX, currentY, contentX + contentW, currentY + rowsHeaderHeight + 54 + ShaderListRows * 32);
@@ -1785,7 +1792,7 @@ void Direct2DHostWindow::Render()
                                   m_fmtNav.Get(),
                                   D2D1::RectF(contentX + 18.f, currentY + 10.f, trackLeft - 10.f, currentY + 34.f),
                                   m_brushTextMain.Get());
-        const float fraction = float(ShaderListRows - MinShaderListRows) / (MaxShaderListRows - MinShaderListRows);
+        const float fraction = float(ShaderListRows - MinShaderListRows()) / std::max(1, MaxShaderListRows() - MinShaderListRows());
         const float thumbX = trackLeft + fraction * (trackRight - trackLeft);
         const auto track = D2D1::RectF(trackLeft, middle - 2.f, trackRight, middle + 2.f);
         m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(track, 2.f, 2.f), m_brushSliderTrack.Get());
@@ -1806,6 +1813,10 @@ void Direct2DHostWindow::Render()
         rowsHit.rect = D2D1::RectF(trackLeft - 8.f, currentY + 4.f, trackRight + 8.f, currentY + 34.f);
         rowsHit.trackRect = track;
         m_hitRegions.push_back(rowsHit);
+        HitRegion rowsValue;
+        rowsValue.type = HitRegion::ShaderRowsValue;
+        rowsValue.rect = D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f);
+        m_hitRegions.push_back(rowsValue);
         currentY += rowsHeaderHeight;
         const auto shaderList = ShaderListOrder();
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - ShaderListRows));
@@ -2765,7 +2776,7 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
                               m_brushTextMuted.Get(),
                               1.5f);
     const auto text = SearchEditRect(box);
-    const bool typing = m_edit && !m_editControl && !m_renamingDisplay;
+    const bool typing = m_edit && !m_editControl && !m_renamingDisplay && !m_editingShaderRows;
     if (typing)
     {
         // Keep the native field inside the box when the layout changes.
@@ -3562,7 +3573,18 @@ void Direct2DHostWindow::EndEdit(bool accept)
         m_edit = nullptr;
         m_editControl = nullptr;
         m_renamingDisplay = false;
+        const bool rowsEdit = m_editingShaderRows;
+        m_editingShaderRows = false;
         DestroyWindow(edit);
+        if (rowsEdit)
+        {
+            wchar_t* end = nullptr;
+            const long rows = wcstol(text, &end, 10);
+            if (accept && end != text && *end == 0)
+                SetShaderRows(int(std::clamp(rows, 1L, 128L)));
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
         if (!control)
             return;
         float value = 0;
@@ -3713,7 +3735,7 @@ void Direct2DHostWindow::EditChanged()
         return;
     wchar_t text[128];
     GetWindowTextW(m_edit, text, 128);
-    if (m_renamingDisplay)
+    if (m_renamingDisplay || m_editingShaderRows)
         return;
     if (!m_editControl)
     {
@@ -3738,7 +3760,7 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
     if (msg == WM_GETDLGCODE)
         return DLGC_WANTALLKEYS;
     // Leaving the field (for example to the host's OK button) commits it.
-    if (msg == WM_KILLFOCUS && (p->m_renamingDisplay || p->m_editControl))
+    if (msg == WM_KILLFOCUS && (p->m_renamingDisplay || p->m_editControl || p->m_editingShaderRows))
     {
         p->EndEdit();
         return 0;
@@ -3752,7 +3774,7 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
             SetFocus(p->m_hwnd);
             return 0;
         }
-        if (w == VK_ESCAPE && !p->m_editControl)
+        if (w == VK_ESCAPE && !p->m_editControl && !p->m_editingShaderRows)
         {
             p->m_searchQuery.clear();
             p->m_scrollY = 0;
@@ -3927,6 +3949,17 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             m_scrollY = 0;
             m_searchFocused = true;
             BeginEdit(nullptr, SearchEditRect(m_searchBox));
+        }
+        else if (h.type == HitRegion::ShaderRowsValue)
+        {
+            BeginEdit(nullptr, h.rect);
+            m_editingShaderRows = true;
+            if (m_edit)
+            {
+                SetWindowTextW(m_edit, std::to_wstring(ShaderListRows).c_str());
+                SendMessageW(m_edit, EM_SETSEL, 0, -1);
+            }
+            return;
         }
         else if (h.type == HitRegion::ShaderRows)
         {
@@ -4450,9 +4483,9 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
             else if (key == VK_RIGHT || key == VK_UP)
                 SetShaderRows(ShaderListRows + 1);
             else if (key == VK_HOME)
-                SetShaderRows(MinShaderListRows);
+                SetShaderRows(MinShaderListRows());
             else if (key == VK_END)
-                SetShaderRows(MaxShaderListRows);
+                SetShaderRows(MaxShaderListRows());
             return;
         }
         if (key == VK_SPACE || key == VK_RETURN)

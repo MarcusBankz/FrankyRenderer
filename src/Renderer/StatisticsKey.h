@@ -45,10 +45,13 @@ inline bool Handle(MSG& message, bool control, bool alt, bool shift, HWND foregr
     HWND target = nullptr;
     {
         std::lock_guard guard(lock);
-        for (const auto& entry : windows)
-            if (entry.thread == GetCurrentThreadId() && GetAncestor(entry.window, GA_ROOT) == foreground)
+        // Prefer the most recently attached live renderer. During graph handover
+        // the old child can remain alive because a property page retains it.
+        for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+            if (it->thread == GetCurrentThreadId() && IsWindow(it->window) &&
+                GetAncestor(it->window, GA_ROOT) == foreground)
             {
-                target = entry.window;
+                target = it->window;
                 break;
             }
     }

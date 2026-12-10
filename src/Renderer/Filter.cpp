@@ -1506,6 +1506,10 @@ void Renderer::ResetFields(bool preserveBlackBars, bool preserveVideo)
 
 HRESULT Renderer::BreakConnect()
 {
+    // Retired video windows must not intercept shortcuts intended for a new graph.
+    if (window && window->GetWindowHWND())
+        StatisticsKey::Detach(window->GetWindowHWND());
+    SetShaderBypass(FALSE);
     ClearInbound();
     dv.Cancel();
     dv.Disconnect();

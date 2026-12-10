@@ -303,6 +303,10 @@ struct HitRegion
         ShaderFilter,
         ShaderAllOff,
         ShaderTest,
+        PopupOpacity,
+        PopupPin,
+        PopupClose,
+        PopupDrag,
         ShaderItem,
         ShaderToggle,
         TabClose,
@@ -368,6 +372,18 @@ class Direct2DHostWindow
     PlaceboSettings* m_pSettings = nullptr;
     bool m_standalone = false;
     bool m_shaderOnly = false;
+    int m_popupOpacity = 100;
+    bool m_popupPinned = false, m_popupOpacityDrag = false;
+    D2D1_RECT_F m_popupOpacityTrack = {};
+    void PopupOpacityAt(float x)
+    {
+        const float width = m_popupOpacityTrack.right - m_popupOpacityTrack.left;
+        if (width <= 0) return;
+        m_popupOpacity = 30 + int(std::round(70.f*std::clamp((x-m_popupOpacityTrack.left)/width,0.f,1.f)));
+        SetLayeredWindowAttributes(GetAncestor(m_hwnd,GA_ROOT),0,BYTE(MulDiv(m_popupOpacity,255,100)),LWA_ALPHA);
+        StatisticsWindowPreferences::Write(L"PopupShaderOpacity",DWORD(m_popupOpacity));
+        InvalidateRect(m_hwnd,nullptr,FALSE);
+    }
     const wchar_t* ShaderPref(const wchar_t* main, const wchar_t* popup) const { return m_shaderOnly ? popup : main; }
     bool m_navigationOpen = false;
     float m_navigationProgress = 0, m_navigationFrom = 0, m_hoverProgress = 1;
@@ -1360,6 +1376,11 @@ class Direct2DHostWindow
         m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), 0)));
         m_shaderStages = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), 0) & 255;
         m_shaderCategories = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderCategories", L"PopupShaderCategories"), 0) & ((1UL << std::size(CategoryFilters)) - 1);
+        if (m_shaderOnly)
+        {
+            m_popupOpacity = int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
+            m_popupPinned = StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)!=0;
+        }
         InitPages();
         RestorePosition();
         InitD2D();
@@ -2210,7 +2231,34 @@ void Direct2DHostWindow::Render()
                 filterHit.type = HitRegion::ShaderFilter;
                 filterHit.rect = filter;
                 m_hitRegions.push_back(filterHit);
-                if (m_shaderOnly) currentY += 42.f;
+                if (m_shaderOnly)
+                {
+                    const float right = contentX+contentW;
+                    const float mid = currentY+15.f;
+                    const auto add = [&](HitRegion::Type type,D2D1_RECT_F rect) { HitRegion hit; hit.type=type; hit.rect=rect; m_hitRegions.push_back(hit); };
+                    const auto close = D2D1::RectF(right-26,currentY,right,currentY+30);
+                    const auto pin = D2D1::RectF(right-56,currentY,right-30,currentY+30);
+                    m_popupOpacityTrack = D2D1::RectF(right-184,mid-2,right-108,mid+2);
+                    const float thumb = m_popupOpacityTrack.left+(m_popupOpacity-30)/70.f*(m_popupOpacityTrack.right-m_popupOpacityTrack.left);
+                    m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_popupOpacityTrack,2,2),m_brushSliderTrack.Get());
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(m_popupOpacityTrack.left,mid),D2D1::Point2F(thumb,mid),m_brushSliderFill.Get(),4);
+                    m_pRenderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb,mid),5,5),m_brushSliderThumb.Get());
+                    const auto percent = std::to_wstring(m_popupOpacity)+L"%";
+                    m_pRenderTarget->DrawText(percent.c_str(),UINT32(percent.size()),m_fmtValue.Get(),D2D1::RectF(right-104,currentY+5,right-60,currentY+30),m_brushTextMain.Get());
+                    auto pinBrush = m_popupPinned ? m_brushAccent.Get() : m_brushTextMuted.Get();
+                    const float px=(pin.left+pin.right)/2;
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(px-5,mid-6),D2D1::Point2F(px+5,mid-6),pinBrush,2);
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(px,mid-6),D2D1::Point2F(px,mid+9),pinBrush,2);
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(px-5,mid+2),D2D1::Point2F(px+5,mid+2),pinBrush,2);
+                    const float cx=(close.left+close.right)/2;
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(cx-5,mid-5),D2D1::Point2F(cx+5,mid+5),m_brushTextMain.Get(),1.5f);
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(cx+5,mid-5),D2D1::Point2F(cx-5,mid+5),m_brushTextMain.Get(),1.5f);
+                    add(HitRegion::PopupOpacity,D2D1::RectF(right-190,currentY,right-106,currentY+30));
+                    add(HitRegion::PopupPin,pin); add(HitRegion::PopupClose,close);
+                    add(HitRegion::PopupDrag,titleRect);
+                    if(filter.right<right-190) add(HitRegion::PopupDrag,D2D1::RectF(filter.right,currentY,right-190,currentY+30));
+                    currentY += 42.f;
+                }
             }
             if (page.name != L"Shaders" && tabs.size() > 1)
             {
@@ -4653,6 +4701,25 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             m_searchFocused = true;
             BeginEdit(nullptr, SearchEditRect(m_searchBox));
         }
+        else if (h.type == HitRegion::PopupOpacity)
+        {
+            m_popupOpacityDrag=true; SetCapture(m_hwnd); PopupOpacityAt(x); return;
+        }
+        else if (h.type == HitRegion::PopupPin)
+        {
+            m_popupPinned=!m_popupPinned;
+            SetWindowPos(GetAncestor(m_hwnd,GA_ROOT),m_popupPinned?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+            StatisticsWindowPreferences::Write(L"PopupShaderPinned",DWORD(m_popupPinned));
+            InvalidateRect(m_hwnd,nullptr,FALSE); return;
+        }
+        else if (h.type == HitRegion::PopupClose)
+        {
+            PostMessageW(GetAncestor(m_hwnd,GA_ROOT),WM_CLOSE,0,0); return;
+        }
+        else if (h.type == HitRegion::PopupDrag)
+        {
+            ReleaseCapture(); SendMessageW(GetAncestor(m_hwnd,GA_ROOT),WM_NCLBUTTONDOWN,HTCAPTION,0); return;
+        }
         else if (h.type == HitRegion::ShaderFilter)
         {
             ShaderFilterMenu(h.rect);
@@ -4899,6 +4966,7 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
 
 void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
 {
+    if (m_popupOpacityDrag) { PopupOpacityAt(x); return; }
     TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, m_hwnd, 0};
     TrackMouseEvent(&tracking);
     HoverShaderTooltip(x,y,flags);
@@ -4984,6 +5052,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
 
 void Direct2DHostWindow::OnLButtonUp(float x, float y)
 {
+    if (m_popupOpacityDrag) { m_popupOpacityDrag=false; if(GetCapture()==m_hwnd) ReleaseCapture(); return; }
     if (m_draggingShaderRows)
     {
         m_draggingShaderRows = false;
@@ -5301,6 +5370,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
             pThis->StopNumberRepeat();
             pThis->m_pDraggingSlider = nullptr;
             pThis->m_draggingShaderRows = false;
+            pThis->m_popupOpacityDrag = false;
             pThis->m_scrollDrag = 0;
         }
         return 0;

@@ -2044,7 +2044,7 @@ void Direct2DHostWindow::Render()
         const auto button = [&](const std::wstring& label, float right, HitRegion::Type type)
         {
             const float labelWidth = std::ceil(TextWidth(label, m_fmtNav.Get(), 400, 80));
-            const auto rect = D2D1::RectF(right - labelWidth - 32, currentY + 52, right, currentY + 82);
+            const auto rect = D2D1::RectF(right - labelWidth - 32, currentY + (m_shaderOnly ? 42.f : 52.f), right, currentY + (m_shaderOnly ? 72.f : 82.f));
             const bool testActive=type==HitRegion::ShaderTest && m_testActive;
             m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, 8, 8), testActive ? m_brushActiveBg.Get() : m_brushInputBg.Get());
             if(testActive) m_pRenderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect,8,8),m_brushAccent.Get(),1.5f);
@@ -2065,16 +2065,32 @@ void Direct2DHostWindow::Render()
         const auto resetText = Tr(activeName == L"Shaders"     ? L"Reset Shader"
                                   : activeName == L"Shortcuts" ? L"Reset Shortcuts"
                                                                : L"Reset Page");
-        resetLeft = button(resetText, searchRight, HitRegion::ResetBtn);
-        // Everything for this display, e.g. to start over.
-        if (activeName != L"Shortcuts")
-            resetLeft = button(Tr(L"Reset All"), resetLeft - 7.f, HitRegion::ResetAllBtn);
-        if (activeName == L"Shaders")
+        if (m_shaderOnly)
         {
-            resetLeft = button(Tr(L"All Off"), resetLeft - 7.f, HitRegion::ShaderAllOff);
-            if(m_comparison) resetLeft = button(Tr(L"Test"),resetLeft-7.f,HitRegion::ShaderTest);
+            if (m_comparison)
+            {
+                resetLeft = button(Tr(L"Test"), resetLeft, HitRegion::ShaderTest);
+                m_pRenderTarget->DrawLine(D2D1::Point2F(resetLeft-7.f,currentY+47.f),
+                    D2D1::Point2F(resetLeft-7.f,currentY+67.f),m_brushBorderCard.Get());
+                resetLeft -= 15.f;
+            }
+            resetLeft = button(resetText, resetLeft, HitRegion::ResetBtn);
+            resetLeft = button(Tr(L"All Off"), resetLeft-7.f, HitRegion::ShaderAllOff);
+        }
+        else
+        {
+            resetLeft = button(resetText, searchRight, HitRegion::ResetBtn);
+            if (activeName != L"Shortcuts")
+                resetLeft = button(Tr(L"Reset All"), resetLeft - 7.f, HitRegion::ResetAllBtn);
+            if (activeName == L"Shaders")
+            {
+                resetLeft = button(Tr(L"All Off"), resetLeft - 7.f, HitRegion::ShaderAllOff);
+                if(m_comparison) resetLeft = button(Tr(L"Test"),resetLeft-7.f,HitRegion::ShaderTest);
+            }
         }
     }
+    if (!m_shaderOnly)
+    {
     // The standalone settings window edits a draft; Save keeps it and shows
     // how many settings differ from what was last saved.
     if (m_standalone)
@@ -2150,6 +2166,7 @@ void Direct2DHostWindow::Render()
         headerActionsLeft = box.left - 10;
     }
     DrawSearchBox(D2D1::RectF(searchRight - searchWidth, currentY, searchRight, currentY + 32));
+    }
 
     if (!isSearching)
     {
@@ -2159,7 +2176,8 @@ void Direct2DHostWindow::Render()
             const auto tabs = CardTabs(page);
 
             // Page Header
-            D2D1_RECT_F titleRect = D2D1::RectF(contentX, currentY, headerActionsLeft - 16, currentY + 28.0f);
+            const float popupTitleWidth = m_shaderOnly ? std::ceil(TextWidth(Tr(page.title),m_fmtTitle.Get(),1000.f,100.f,true))+12.f : 0.f;
+            D2D1_RECT_F titleRect = D2D1::RectF(contentX, currentY, m_shaderOnly ? contentX+popupTitleWidth : headerActionsLeft - 16, currentY + 28.0f);
             const auto pageTitle = Tr(page.title);
             m_pRenderTarget->DrawText(
                 pageTitle.c_str(), (UINT32)pageTitle.length(), m_fmtTitle.Get(), titleRect, m_brushTextMain.Get());
@@ -2172,13 +2190,15 @@ void Direct2DHostWindow::Render()
                                       1.f);
             m_brushBorderCard->SetOpacity(lineOpacity);
 
-            currentY += 52.f;
+            currentY += m_shaderOnly ? 0.f : 52.f;
             if (page.name == L"Shaders")
             {
                 const float available = resetLeft - contentX - 8.f;
-                if (available < 125.f) currentY += 38.f;
-                const float width = std::min(260.f, std::max(60.f, (available < 125.f ? contentW : available) - 38.f));
-                m_shaderSearchBox = D2D1::RectF(contentX, currentY, contentX + width, currentY + 30.f);
+                if (!m_shaderOnly && available < 125.f) currentY += 38.f;
+                const float searchX = contentX + popupTitleWidth;
+                const float width = m_shaderOnly ? std::min(230.f,std::max(60.f,contentW-popupTitleWidth-220.f))
+                    : std::min(260.f, std::max(60.f, (available < 125.f ? contentW : available) - 38.f));
+                m_shaderSearchBox = D2D1::RectF(searchX, currentY, searchX + width, currentY + 30.f);
                 DrawSearchBox(m_shaderSearchBox, true);
                 const auto filter = D2D1::RectF(m_shaderSearchBox.right + 6, currentY, m_shaderSearchBox.right + 36, currentY + 30);
                 const bool active = m_shaderSort || m_shaderStatus || m_shaderStages || m_shaderCategories;
@@ -2190,6 +2210,7 @@ void Direct2DHostWindow::Render()
                 filterHit.type = HitRegion::ShaderFilter;
                 filterHit.rect = filter;
                 m_hitRegions.push_back(filterHit);
+                if (m_shaderOnly) currentY += 42.f;
             }
             if (page.name != L"Shaders" && tabs.size() > 1)
             {
@@ -2296,7 +2317,7 @@ void Direct2DHostWindow::Render()
                 currentY += 42.f;
             }
             else
-                currentY += 42.f; // the reset button's row, like a row of tabs
+                currentY += m_shaderOnly ? 0.f : 42.f; // popup rows share the action strip
 
             if (page.name == L"Shaders")
                 for (auto& shaderCard : m_pages[size_t(m_activePage)].cards)
@@ -2413,7 +2434,7 @@ void Direct2DHostWindow::Render()
         // Anchor the track to the translated label; only shrink it when the
         // window is too narrow for its normal width and numeric value.
         const float labelLeft = contentX + 18.f;
-        const float availableRight = contentX + contentW - 16.f;
+        const float availableRight = m_shaderOnly ? resetLeft-10.f : contentX + contentW - 16.f;
         const float labelWidth = std::ceil(TextWidth(rowsLabel,m_fmtNav.Get(),2000.f,150.f,true));
         const float trackLeft = std::min(availableRight - 65.f, labelLeft + labelWidth + 20.f);
         const float trackRight = std::min(trackLeft + 160.f, availableRight - 44.f);

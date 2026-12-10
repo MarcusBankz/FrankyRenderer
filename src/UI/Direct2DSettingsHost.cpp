@@ -294,6 +294,9 @@ struct HitRegion
         Scrollbar,
         ShaderRows,
         ShaderRowsValue,
+        ShaderSearch,
+        ShaderSearchClear,
+        ShaderAllOff,
         ShaderItem,
         ShaderToggle,
         TabClose,
@@ -718,7 +721,29 @@ class Direct2DHostWindow
     // Rows of the shader list shown at once.
     static int MaxShaderListRows() { return std::max(1, ShaderListedCount()); }
     static int MinShaderListRows() { return std::min(7, MaxShaderListRows()); }
-    bool m_editingShaderRows = false;
+    bool m_editingShaderRows = false, m_editingShaderSearch = false;
+    std::wstring m_shaderQuery;
+    int m_unfilteredShaderOffset = 0;
+    D2D1_RECT_F m_shaderSearchBox = {};
+    std::vector<int> FilteredShaders() const
+    {
+        auto ids = ShaderListOrder();
+        auto q = m_shaderQuery;
+        std::transform(q.begin(), q.end(), q.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+        std::erase_if(ids, [&](int id) {
+            std::wstring name = ShaderCatalog[id].label;
+            std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+            return name.find(q) == name.npos;
+        });
+        return ids;
+    }
+    void SetShaderQuery(const std::wstring& q)
+    {
+        if (m_shaderQuery.empty() && !q.empty()) m_unfilteredShaderOffset = m_shaderOffset;
+        m_shaderOffset = q.empty() ? m_unfilteredShaderOffset : 0;
+        m_shaderQuery = q;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
     int ShaderListRows = 15;
     int m_selectedShader = 0, m_shaderOffset = 0;
     int m_scrollDrag = 0;
@@ -731,7 +756,7 @@ class Direct2DHostWindow
     {
         ShaderListRows = std::clamp(rows, MinShaderListRows(), MaxShaderListRows());
         StatisticsWindowPreferences::Write(L"MainShaderRows", DWORD(ShaderListRows));
-        m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, ShaderListedCount() - ShaderListRows));
+        m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(FilteredShaders().size()) - ShaderListRows));
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
@@ -751,7 +776,7 @@ class Direct2DHostWindow
     // Values as last loaded or saved; the Save button shows how many differ.
     PlaceboSettings m_saved;
     int m_unsaved = 0;
-    void DrawSearchBox(D2D1_RECT_F box);
+    void DrawSearchBox(D2D1_RECT_F box, bool shader = false);
     void CountUnsaved();
 
     // Dragging / Active interaction
@@ -1476,6 +1501,8 @@ void Direct2DHostWindow::Render()
         // Everything for this display, e.g. to start over.
         if (activeName != L"Shortcuts")
             resetLeft = button(Tr(L"Reset All"), resetLeft - 7.f, HitRegion::ResetAllBtn);
+        if (activeName == L"Shaders")
+            resetLeft = button(Tr(L"All Off"), resetLeft - 7.f, HitRegion::ShaderAllOff);
     }
     // The standalone settings window edits a draft; Save keeps it and shows
     // how many settings differ from what was last saved.
@@ -1575,6 +1602,14 @@ void Direct2DHostWindow::Render()
             m_brushBorderCard->SetOpacity(lineOpacity);
 
             currentY += 52.f;
+            if (page.name == L"Shaders")
+            {
+                const float available = resetLeft - contentX - 8.f;
+                if (available < 125.f) currentY += 38.f;
+                const float width = std::min(260.f, available < 125.f ? contentW : available);
+                m_shaderSearchBox = D2D1::RectF(contentX, currentY, contentX + width, currentY + 30.f);
+                DrawSearchBox(m_shaderSearchBox, true);
+            }
             if (page.name != L"Shaders" && tabs.size() > 1)
             {
                 const float firstTabY = currentY;
@@ -1776,9 +1811,12 @@ void Direct2DHostWindow::Render()
     if (!isSearching && m_pages[m_activePage].name == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
+        const auto shaderList = FilteredShaders();
+        const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
+        const int layoutRows = std::max(1, shownRows);
         constexpr float rowsHeaderHeight = 38.f;
         m_shaderList = D2D1::RectF(
-            contentX, currentY, contentX + contentW, currentY + rowsHeaderHeight + 54 + ShaderListRows * 32);
+            contentX, currentY, contentX + contentW, currentY + rowsHeaderHeight + 18 + layoutRows * 32);
         m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_shaderList, 8, 8), m_brushBgCard.Get());
 
         // This slider changes the settings window only, not the renderer.
@@ -1818,9 +1856,8 @@ void Direct2DHostWindow::Render()
         rowsValue.rect = D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f);
         m_hitRegions.push_back(rowsValue);
         currentY += rowsHeaderHeight;
-        const auto shaderList = ShaderListOrder();
-        m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - ShaderListRows));
-        for (int row = 0; row < ShaderListRows; row++)
+        m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - shownRows));
+        for (int row = 0; row < shownRows; row++)
         {
             int pos = m_shaderOffset + row;
             if (pos >= int(shaderList.size()))
@@ -1870,35 +1907,17 @@ void Direct2DHostWindow::Render()
             h.pageIndex = id;
             m_hitRegions.push_back(h);
         }
-        DrawScrollbar(
-            D2D1::RectF(
-                contentX + contentW - 14, currentY + 6, contentX + contentW - 4, currentY + 6 + ShaderListRows * 32),
-            float(m_shaderOffset),
-            float(ShaderListedCount()),
-            ShaderListRows,
-            -2);
-        auto button = D2D1::RectF(contentX + contentW - 110,
-                                  currentY + 14 + ShaderListRows * 32,
-                                  contentX + contentW - 16,
-                                  currentY + 44 + ShaderListRows * 32);
-        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(button, 4, 4), m_brushInputBg.Get());
-        const auto allOff = Tr(L"All Off");
-        const auto paragraph = m_fmtNav->GetParagraphAlignment();
-        m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        m_fmtNav->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        m_pRenderTarget->DrawText(allOff.c_str(), UINT32(allOff.size()), m_fmtNav.Get(), button, m_brushTextMain.Get());
-        m_fmtNav->SetParagraphAlignment(paragraph);
-        m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        auto& controls = m_pages[m_activePage].cards.front().controls;
-        if (!controls.empty())
+        if (!shownRows)
         {
-            HitRegion h;
-            h.type = HitRegion::Action;
-            h.rect = button;
-            h.pControl = &controls.front();
-            m_hitRegions.push_back(h);
+            const auto empty = Tr(L"No matching shaders");
+            m_pRenderTarget->DrawText(empty.c_str(), UINT32(empty.size()), m_fmtNav.Get(),
+                D2D1::RectF(contentX + 18, currentY + 6, contentX + contentW - 18, currentY + 38),
+                m_brushTextMuted.Get());
         }
-        currentY += 68 + ShaderListRows * 32;
+        DrawScrollbar(
+            D2D1::RectF(contentX + contentW - 14, currentY + 6, contentX + contentW - 4, currentY + 6 + layoutRows * 32),
+            float(m_shaderOffset), float(shaderList.size()), float(shownRows), -2);
+        currentY += 18 + layoutRows * 32;
         m_shaderList.top = std::max(m_shaderList.top, viewportTop);
         m_shaderList.bottom = std::min(m_shaderList.bottom, size.height);
     }
@@ -2760,13 +2779,15 @@ void Direct2DHostWindow::Changed()
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
+void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box, bool shader)
 {
-    m_searchBox = box;
+    if (!shader) m_searchBox = box;
+    const auto& query = shader ? m_shaderQuery : m_searchQuery;
+    const bool focused = shader ? m_editingShaderSearch : m_searchFocused;
     const auto rounded = D2D1::RoundedRect(box, 6, 6);
     m_pRenderTarget->FillRoundedRectangle(rounded, m_brushInputBg.Get());
     m_pRenderTarget->DrawRoundedRectangle(
-        rounded, m_searchFocused ? m_brushAccent.Get() : m_brushBorderCard.Get(), m_searchFocused ? 1.5f : 1.f);
+        rounded, focused ? m_brushAccent.Get() : m_brushBorderCard.Get(), focused ? 1.5f : 1.f);
     // Magnifier
     const float middle = (box.top + box.bottom) / 2;
     m_pRenderTarget->DrawEllipse(
@@ -2776,7 +2797,7 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
                               m_brushTextMuted.Get(),
                               1.5f);
     const auto text = SearchEditRect(box);
-    const bool typing = m_edit && !m_editControl && !m_renamingDisplay && !m_editingShaderRows;
+    const bool typing = m_edit && !m_editControl && !m_renamingDisplay && !m_editingShaderRows && m_editingShaderSearch == shader;
     if (typing)
     {
         // Keep the native field inside the box when the layout changes.
@@ -2791,9 +2812,9 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
     }
     if (!typing)
     {
-        const bool empty = m_searchQuery.empty();
-        const auto hint = Tr(L"Search settings");
-        const auto& shown = empty ? hint : m_searchQuery;
+        const bool empty = query.empty();
+        const auto hint = Tr(shader ? L"Search shaders" : L"Search settings");
+        const auto& shown = empty ? hint : query;
         const auto wrap = m_fmtNav->GetWordWrapping();
         m_fmtNav->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         // Draw on the whole pixel where the native field puts its text.
@@ -2809,7 +2830,7 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
                                   DWRITE_MEASURING_MODE_GDI_CLASSIC);
         m_fmtNav->SetWordWrapping(wrap);
     }
-    if (!m_searchQuery.empty())
+    if (!query.empty())
     {
         const auto clear = D2D1::RectF(box.right - 28, box.top, box.right - 4, box.bottom);
         m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -2820,12 +2841,12 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box)
                                   m_brushTextMuted.Get());
         m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         HitRegion hit;
-        hit.type = HitRegion::SearchClearBtn;
+        hit.type = shader ? HitRegion::ShaderSearchClear : HitRegion::SearchClearBtn;
         hit.rect = clear;
         m_hitRegions.push_back(hit);
     }
     HitRegion hit;
-    hit.type = HitRegion::SearchBox;
+    hit.type = shader ? HitRegion::ShaderSearch : HitRegion::SearchBox;
     hit.rect = box;
     m_hitRegions.push_back(hit);
 }
@@ -3575,6 +3596,7 @@ void Direct2DHostWindow::EndEdit(bool accept)
         m_renamingDisplay = false;
         const bool rowsEdit = m_editingShaderRows;
         m_editingShaderRows = false;
+        m_editingShaderSearch = false;
         DestroyWindow(edit);
         if (rowsEdit)
         {
@@ -3737,6 +3759,11 @@ void Direct2DHostWindow::EditChanged()
     GetWindowTextW(m_edit, text, 128);
     if (m_renamingDisplay || m_editingShaderRows)
         return;
+    if (m_editingShaderSearch)
+    {
+        SetShaderQuery(text);
+        return;
+    }
     if (!m_editControl)
     {
         m_searchQuery = text;
@@ -3774,7 +3801,9 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
             SetFocus(p->m_hwnd);
             return 0;
         }
-        if (w == VK_ESCAPE && !p->m_editControl && !p->m_editingShaderRows)
+        if (w == VK_ESCAPE && p->m_editingShaderSearch)
+            p->SetShaderQuery(L"");
+        if (w == VK_ESCAPE && !p->m_editControl && !p->m_editingShaderRows && !p->m_editingShaderSearch)
         {
             p->m_searchQuery.clear();
             p->m_scrollY = 0;
@@ -3949,6 +3978,27 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             m_scrollY = 0;
             m_searchFocused = true;
             BeginEdit(nullptr, SearchEditRect(m_searchBox));
+        }
+        else if (h.type == HitRegion::ShaderAllOff)
+        {
+            for (auto& shader : m_pSettings->userShaders.shaders) shader.enabled = 0;
+            Changed();
+            return;
+        }
+        else if (h.type == HitRegion::ShaderSearch || h.type == HitRegion::ShaderSearchClear)
+        {
+            if (h.type == HitRegion::ShaderSearchClear) SetShaderQuery(L"");
+            m_searchFocused = false;
+            const auto global = m_searchQuery;
+            BeginEdit(nullptr, SearchEditRect(m_shaderSearchBox));
+            m_searchQuery = global;
+            m_editingShaderSearch = true;
+            if (m_edit)
+            {
+                SetWindowTextW(m_edit, m_shaderQuery.c_str());
+                SendMessageW(m_edit, EM_SETSEL, 0, -1);
+            }
+            return;
         }
         else if (h.type == HitRegion::ShaderRowsValue)
         {
@@ -4225,7 +4275,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
         float f = travel > 0 ? std::clamp((y - m_scrollTrack.top - m_scrollGrab) / travel, 0.f, 1.f) : 0;
         EndEdit();
         if (m_scrollDrag == -2)
-            m_shaderOffset = int(std::round(f * std::max(0, ShaderListedCount() - ShaderListRows)));
+            m_shaderOffset = int(std::round(f * std::max(0, int(FilteredShaders().size()) - ShaderListRows)));
         else
             m_scrollY = f * m_maxScrollY;
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -4279,7 +4329,7 @@ void Direct2DHostWindow::OnMouseWheel(short delta, float x, float y)
         y >= m_shaderList.top && y <= m_shaderList.bottom)
     {
         const int offset =
-            std::clamp(m_shaderOffset - int(delta / 120) * 3, 0, std::max(0, ShaderListedCount() - ShaderListRows));
+            std::clamp(m_shaderOffset - int(delta / 120) * 3, 0, std::max(0, int(FilteredShaders().size()) - ShaderListRows));
         if (offset != m_shaderOffset)
         {
             m_shaderOffset = offset;

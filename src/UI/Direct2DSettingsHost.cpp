@@ -2362,17 +2362,30 @@ void Direct2DHostWindow::Render()
     const float rowLeft = contentX + 6.f, rowRight = contentX + contentW - 20.f;
     const float stageRight = rowRight - 56.f;
     const float stageLeft = stageRight - std::min(140.f, std::max(0.f,(rowRight-rowLeft-58.f)*.28f));
-    const float categoryRight = stageLeft - 8.f;
-    const float categoryLeft = categoryRight - std::max(0.f,(categoryRight-rowLeft-20.f)*.54f);
+    // Keep Category at the visual midpoint of the Shader and Stage labels,
+    // not the midpoint of a right-aligned allocation of remaining space.
+    const float shaderAnchor = rowLeft + 12.f;
+    const float stageCenter = (stageLeft + stageRight) * .5f;
+    const float categoryCenter = (shaderAnchor + stageCenter) * .5f;
+    const float halfCategory = std::max(0.f, std::min(
+        (stageLeft - 8.f - categoryCenter),
+        (categoryCenter - shaderAnchor) * .62f));
+    const float categoryLeft = categoryCenter - halfCategory;
+    const float categoryRight = categoryCenter + halfCategory;
     if (!isSearching && activeName == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
         // This slider changes the settings window only, not the renderer.
-        const float right = contentX + contentW - 16.f;
-        const float trackRight = right - 44.f;
-        const float trackLeft = std::min(trackRight - 1.f, std::max(contentX + 166.f, trackRight - 180.f));
-        const float middle = currentY + 19.f;
         const auto rowsLabel = Tr(L"Visible Shader Rows");
+        // Anchor the track to the translated label; only shrink it when the
+        // window is too narrow for its normal width and numeric value.
+        const float labelLeft = contentX + 18.f;
+        const float availableRight = contentX + contentW - 16.f;
+        const float labelWidth = std::ceil(TextWidth(rowsLabel,m_fmtNav.Get(),2000.f,150.f,true));
+        const float trackLeft = std::min(availableRight - 65.f, labelLeft + labelWidth + 20.f);
+        const float trackRight = std::min(trackLeft + 160.f, availableRight - 44.f);
+        const float right = trackRight + 44.f;
+        const float middle = currentY + 19.f;
         m_pRenderTarget->DrawText(rowsLabel.c_str(),
                                   UINT32(rowsLabel.size()),
                                   m_fmtNav.Get(),

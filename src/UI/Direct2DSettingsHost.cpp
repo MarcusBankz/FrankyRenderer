@@ -1045,6 +1045,8 @@ class Direct2DHostWindow
                         const bool save=draw->CtlID==IDOK, down=(draw->itemState&ODS_SELECTED)!=0;
                         HBRUSH brush=CreateSolidBrush(MenuColorRef(save?palette.accent:(down?palette.activeBg:palette.input)));
                         FillRect(draw->hDC,&draw->rcItem,brush); DeleteObject(brush);
+                        HBRUSH border=CreateSolidBrush(MenuColorRef(save?palette.accent:palette.textMuted));
+                        FrameRect(draw->hDC,&draw->rcItem,border); DeleteObject(border);
                         SetBkMode(draw->hDC,TRANSPARENT);
                         SetTextColor(draw->hDC,MenuColorRef(save?palette.app:palette.textMain));
                         wchar_t text[128]={}; GetWindowTextW(draw->hwndItem,text,128);
@@ -2315,7 +2317,7 @@ void Direct2DHostWindow::Render()
         const auto shaderList = FilteredShaders();
         const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
         const int layoutRows = std::max(1, shownRows);
-        constexpr float rowsHeaderHeight = 38.f;
+        constexpr float rowsHeaderHeight = 66.f;
         m_shaderList = D2D1::RectF(
             contentX, currentY, contentX + contentW, currentY + rowsHeaderHeight + 18 + layoutRows * 32);
         m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_shaderList, 8, 8), m_brushBgCard.Get());
@@ -2356,6 +2358,24 @@ void Direct2DHostWindow::Render()
         rowsValue.type = HitRegion::ShaderRowsValue;
         rowsValue.rect = D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f);
         m_hitRegions.push_back(rowsValue);
+        const float columnY = currentY + 38.f;
+        const float rowLeft = contentX + 6.f, rowRight = contentX + contentW - 20.f;
+        const float metadataWidth = std::min(140.f, (rowRight-rowLeft-58.f)*.28f);
+        const float stageRight = rowRight - 56.f, stageLeft = stageRight - metadataWidth;
+        const float categoryRight = stageLeft - 8.f, categoryLeft = categoryRight - metadataWidth;
+        const auto header = [&](const wchar_t* label, float left, float right, bool centered)
+        {
+            const auto text = Tr(label);
+            m_fmtNav->SetTextAlignment(centered ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
+            m_pRenderTarget->DrawText(text.c_str(), UINT32(text.size()), m_fmtNav.Get(),
+                D2D1::RectF(left,columnY+3.f,right,columnY+25.f),m_brushTextMain.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        };
+        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rowLeft,columnY,rowRight,columnY+28.f),4,4),m_brushInputBg.Get());
+        header(L"Shader",rowLeft+12.f,std::max(rowLeft+12.f,categoryLeft-8.f),false);
+        header(L"Category",categoryLeft,categoryRight,true);
+        header(L"Stage",stageLeft,stageRight,true);
+        header(L"Status",rowRight-53.f,rowRight-3.f,true);
         currentY += rowsHeaderHeight;
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - shownRows));
         for (int row = 0; row < shownRows; row++)

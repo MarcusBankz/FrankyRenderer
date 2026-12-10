@@ -2932,18 +2932,24 @@ STDMETHODIMP Renderer::SetShaderBypass(BOOL value)
 {
     std::lock_guard live(LiveRenderers::lock);
     if (auto* peer = PlayingPeer()) return peer->SetShaderBypass(value);
-    CAutoLock guard(&m_InterfaceLock);
-    const bool next = value != FALSE, old = shadersBypassed;
-    if (old == next) return S_OK;
-    shadersBypassed = next;
-    backend.BypassHostShader(next);
-    const HRESULT hr = backend.SetSettings(BackendSettings(Effective(settings)));
-    if (FAILED(hr))
+    HRESULT hr = S_OK;
     {
-        shadersBypassed = old;
-        backend.BypassHostShader(old);
-        backend.SetSettings(BackendSettings(Effective(settings)));
+        CAutoLock guard(&m_InterfaceLock);
+        const bool next = value != FALSE, old = shadersBypassed;
+        if (old == next) return S_OK;
+        shadersBypassed = next;
+        backend.BypassHostShader(next);
+        hr = backend.SetSettings(BackendSettings(Effective(settings)));
+        if (FAILED(hr))
+        {
+            shadersBypassed = old;
+            backend.BypassHostShader(old);
+            backend.SetSettings(BackendSettings(Effective(settings)));
+        }
     }
+    // The UI and keyboard comparison must both refresh the paused picture.
+    if (SUCCEEDED(hr) && window && window->GetWindowHWND())
+        PostMessageW(window->GetWindowHWND(), WM_PAINT, 0, 0);
     return hr;
 }
 

@@ -24,6 +24,7 @@
 #include "Renderer/WindowsHdrSwitch.h"
 #include "Settings/CustomShaders.h"
 #include "Renderer/InboundQueue.h"
+#include "Renderer/DetachedStatistics.h"
 #include <wrl/client.h>
 #include <atomic>
 #include <map>
@@ -106,6 +107,9 @@ class VideoWindow final : public CBaseControlWindow
     HRESULT prepared = E_UNEXPECTED;
     static DWORD WINAPI WindowThread(void*);
     HRESULT PrepareOnThread();
+    DetachedStatistics statisticsWindow;
+    void ApplyStatisticsDisplay(bool enabled);
+    friend class Renderer;
 
   public:
     VideoWindow(Renderer*, CCritSec*, IUnknown*, HRESULT*);

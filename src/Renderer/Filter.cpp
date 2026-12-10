@@ -35,6 +35,8 @@ constexpr UINT ApplyPausedDisplayModeMessage = WM_APP + 0x4b5;
 constexpr UINT_PTR ModeTimer = 0x46524d44;
 constexpr UINT_PTR ShortcutMessageTimer = 0x4652534d;
 constexpr UINT_PTR StillPictureTimer = 0x46525350;
+constexpr UINT StatisticsDisplayMessage = WM_APP + 0x4b6;
+constexpr UINT_PTR StatisticsModeTimer = 0x46525354;
 // A repaint during playback waits this long for the next frame.
 constexpr uint64_t StillPictureMs = 250;
 // The statistics of a still picture during playback refresh at this interval.
@@ -564,6 +566,7 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
             DispatchMessageW(&message);
         }
     }
+    self.statisticsWindow.Close();
     self.CBaseWindow::DoneWithWindow();
     return 0;
 }
@@ -622,6 +625,7 @@ HRESULT VideoWindow::DoneWithWindow()
         return CBaseWindow::DoneWithWindow();
     if (GetCurrentThreadId() == threadId)
     {
+        statisticsWindow.Close();
         const auto result = CBaseWindow::DoneWithWindow();
         PostQuitMessage(0);
         return result;
@@ -778,8 +782,57 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
     return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
 }
 
+void VideoWindow::ApplyStatisticsDisplay(bool enabled)
+{
+    auto hwnd = GetWindowHWND();
+    const bool detached = enabled && StatisticsWindowPreferences::Detached();
+    if (detached && !statisticsWindow.IsOpen())
+    {
+        const bool opened = statisticsWindow.Open(hwnd,
+            [this](std::wstring& text) { return owner->backend.TryStatisticsSnapshot(text); },
+            [this] {
+                owner->backend.ShowStatistics(false);
+                owner->backend.SetStatisticsDetached(false);
+                if (WindowExists())
+                {
+                    KillTimer(GetWindowHWND(), StatisticsModeTimer);
+                    PostMessageW(GetWindowHWND(), WM_PAINT, 0, 0);
+                }
+            });
+        owner->backend.SetStatisticsDetached(opened);
+    }
+    else
+    {
+        if (!detached)
+            statisticsWindow.Close();
+        owner->backend.SetStatisticsDetached(detached && statisticsWindow.IsOpen());
+    }
+    owner->backend.ShowStatistics(enabled);
+    if (enabled)
+        SetTimer(hwnd, StatisticsModeTimer, 500, nullptr);
+    else
+        KillTimer(hwnd, StatisticsModeTimer);
+    PostMessageW(hwnd, WM_PAINT, 0, 0);
+}
+
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
+    if (msg == StatisticsDisplayMessage)
+    {
+        ApplyStatisticsDisplay(w != 0);
+        return 0;
+    }
+    if (msg == WM_TIMER && w == StatisticsModeTimer)
+    {
+        if (!owner->backend.StatisticsVisible())
+        {
+            statisticsWindow.Close();
+            KillTimer(hwnd, StatisticsModeTimer);
+        }
+        else if (StatisticsWindowPreferences::Detached() != statisticsWindow.IsOpen())
+            ApplyStatisticsDisplay(true);
+        return 0;
+    }
     constexpr UINT_PTR repaintTimer = 0x46525950;
     if (msg == WM_TIMER && w == ResizeGesture::Timer)
     {
@@ -842,6 +895,8 @@ INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     }
     if (msg == WM_NCDESTROY)
     {
+        statisticsWindow.Close();
+        KillTimer(hwnd, StatisticsModeTimer);
         StatisticsKey::Detach(hwnd);
         MonitorChange::Detach(hwnd);
         ResizeGesture::Detach(hwnd);
@@ -2846,7 +2901,10 @@ HRESULT Renderer::DoRenderSample(IMediaSample* sample)
 
 void Renderer::ToggleStatistics()
 {
-    backend.ShowStatistics(!backend.StatisticsVisible());
+    if (window && window->WindowExists())
+        window->ApplyStatisticsDisplay(!backend.StatisticsVisible());
+    else
+        backend.ShowStatistics(!backend.StatisticsVisible());
     // Running playback shows or hides the overlay with its next scheduled
     // frame (Repaint redraws only when that frame is far away). An extra
     // untimed present would delay the next frame and count as repeats.
@@ -4418,10 +4476,10 @@ STDMETHODIMP Renderer::Flt_SetBool(LPCSTR field, bool value)
     }
     if (!strcmp(field, "statsEnable"))
     {
-        backend.ShowStatistics(value);
-        // As with Ctrl+J: running playback picks up the change on its next frame.
         if (window && window->WindowExists())
-            PostMessageW(window->GetWindowHWND(), WM_PAINT, 0, 0);
+            PostMessageW(window->GetWindowHWND(), StatisticsDisplayMessage, value, 0);
+        else
+            backend.ShowStatistics(value);
         return S_OK;
     }
     if (!strcmp(field, "cmd_redraw"))

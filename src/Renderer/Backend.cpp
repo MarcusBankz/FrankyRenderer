@@ -379,6 +379,7 @@ struct PlaceboBackend::State
     uint64_t messageUntil = 0;
     ImageAnalysis imageAnalysis;
     std::atomic<bool> showStatistics = false;
+    std::atomic<bool> statisticsDetached = false;
     std::atomic<bool> sourceInterlaced = false;
     std::atomic<int> cpuQueued = 0, cpuQueueSize = 0, gpuQueued = 0, gpuQueueSize = 0;
     // Field of the picture being rendered, kept before RTX Video replaces the
@@ -3040,14 +3041,15 @@ struct PlaceboBackend::State
         probe.Next(RenderProbe::StatisticsInfo);
         // The overlay box keeps its largest size while shown; start over each
         // time the statistics are switched on.
-        if (statistics && !statisticsShown)
+        const bool overlayStatistics = statistics && !statisticsDetached.load();
+        if (overlayStatistics && !statisticsShown)
             statisticsBitmap.Reset();
-        statisticsShown = statistics;
+        statisticsShown = overlayStatistics;
         if (statistics)
         {
             UpdateStatistics(target);
             probe.Next(RenderProbe::StatisticsUpload);
-            if (statisticsBitmap.Update(d3d->gpu,
+            if (overlayStatistics && statisticsBitmap.Update(d3d->gpu,
                                         statisticsText,
                                         target.planes[0].texture->params.w,
                                         target.planes[0].texture->params.h,
@@ -4557,6 +4559,20 @@ int PlaceboBackend::OutputDitherDepth() const
 int PlaceboBackend::SharpenState() const
 {
     return state->sharpenState.load();
+}
+
+void PlaceboBackend::SetStatisticsDetached(bool detached)
+{
+    state->statisticsDetached = detached;
+}
+
+bool PlaceboBackend::TryStatisticsSnapshot(std::wstring& text) const
+{
+    std::unique_lock guard(state->lock, std::try_to_lock);
+    if (!guard.owns_lock())
+        return false;
+    text = state->statisticsText;
+    return true;
 }
 
 void PlaceboBackend::ShowStatistics(bool enabled)

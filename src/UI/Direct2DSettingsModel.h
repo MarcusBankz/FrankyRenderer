@@ -1,5 +1,6 @@
 #pragma once
 #include "UI/SettingsModelTypes.h"
+#include "Renderer/StatisticsWindowPreferences.h"
 #include "Settings/SettingsChoices.h"
 #include <functional>
 #include <cstring>
@@ -352,6 +353,27 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
                                               200,
                                               10,
                                               L"Size of the Ctrl+J statistics. 100 is the automatic size."));
+        D2DControl statsMode;
+        statsMode.name = L"Statistics Display Mode";
+        statsMode.desc = L"Choose where Ctrl+J displays the live rendering statistics.";
+        statsMode.kind = ControlKind::Choice;
+        statsMode.choices = {{0, L"Overlay"}, {1, L"Separate Window"}};
+        statsMode.get = [] { return StatisticsWindowPreferences::Detached() ? 1.f : 0.f; };
+        statsMode.set = [](float v) { StatisticsWindowPreferences::SetDetached(v != 0); };
+        statsMode.defaultValue = [] { return 1.f; };
+        statsMode.reset = [] { StatisticsWindowPreferences::SetDetached(true); };
+        analysis.controls.push_back(std::move(statsMode));
+        D2DControl statsTop;
+        statsTop.name = L"Statistics Always on Top";
+        statsTop.desc = L"Keep the separate statistics window above other windows.";
+        statsTop.kind = ControlKind::Toggle;
+        statsTop.minVal = 0;
+        statsTop.maxVal = 1;
+        statsTop.get = [] { return StatisticsWindowPreferences::AlwaysOnTop() ? 1.f : 0.f; };
+        statsTop.set = [](float v) { StatisticsWindowPreferences::SetAlwaysOnTop(v != 0); };
+        statsTop.defaultValue = [] { return 0.f; };
+        statsTop.reset = [] { StatisticsWindowPreferences::SetAlwaysOnTop(false); };
+        analysis.controls.push_back(std::move(statsTop));
         auto& mode = card(p,
                           L"Display Mode",
                           L"Switches the display to a listed mode matching the video frame rate in fullscreen and "

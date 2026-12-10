@@ -734,6 +734,47 @@ class Direct2DHostWindow
         for (int i = 0; i < 7; ++i) if (label == StageFilters[i]) return i;
         return 7;
     }
+    struct ShaderNote
+    {
+        std::wstring name, description, notes, url;
+        DWORD categories = 0;
+    };
+    mutable std::map<std::string, ShaderNote> m_shaderNotes;
+    const ShaderNote& Note(int id) const
+    {
+        const std::string key = ShaderCatalog[id].file;
+        if (const auto it = m_shaderNotes.find(key); it != m_shaderNotes.end()) return it->second;
+        ShaderNote note;
+        const auto path = SettingsStore::Root() + L"\\ShaderMetadata";
+        const auto prefix = CustomShaders::Wide(key) + L"|";
+        const auto read = [&](const wchar_t* suffix) {
+            wchar_t text[2048] = {};
+            DWORD bytes = sizeof(text);
+            return SettingsStore::Get(path, (prefix + suffix).c_str(), REG_SZ, text, &bytes) == ERROR_SUCCESS
+                ? std::wstring(text) : std::wstring();
+        };
+        note.name = read(L"Name"); note.description = read(L"Description");
+        note.notes = read(L"Notes"); note.url = read(L"URL");
+        DWORD bytes = sizeof(note.categories);
+        SettingsStore::Get(path, (prefix + L"Categories").c_str(), REG_DWORD, &note.categories, &bytes);
+        return m_shaderNotes.emplace(key, std::move(note)).first->second;
+    }
+    std::wstring ShaderDisplayName(int id) const
+    {
+        const auto& note = Note(id);
+        return note.name.empty() ? ShaderCatalog[id].label : note.name;
+    }
+    std::wstring ShaderDescription(int id) const
+    {
+        const auto& note = Note(id);
+        return note.description.empty() ? ShaderCatalog[id].help : note.description;
+    }
+    DWORD CategoryMask(int id) const
+    {
+        const auto& note = Note(id);
+        if (note.categories) return note.categories;
+        return 1UL << CategoryFilter(id);
+    }
     static int CategoryFilter(int id)
     {
         const std::wstring_view label = ShaderCatalog[id].category;
@@ -782,27 +823,133 @@ class Direct2DHostWindow
         m_shaderOffset = 0;
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
+    // Metadata editor is independent of the shader file and renderer settings.
+    void EditShaderMetadata(int id)
+    {
+        if (!ShaderListed(id)) return;
+        auto note = Note(id);
+        struct Editor
+        {
+            HWND window = nullptr, fields[4] = {}, category = nullptr;
+            HFONT font = nullptr;
+            bool done = false, accepted = false;
+            static LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+            {
+                auto* self = reinterpret_cast<Editor*>(GetWindowLongPtrW(w, GWLP_USERDATA));
+                if (msg == WM_NCCREATE)
+                {
+                    self = static_cast<Editor*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+                    self->window = w;
+                    SetWindowLongPtrW(w, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+                }
+                if (!self) return DefWindowProcW(w, msg, wp, lp);
+                if (msg == WM_COMMAND && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL))
+                {
+                    self->accepted = LOWORD(wp) == IDOK;
+                    self->done = true;
+                    return 0;
+                }
+                if (msg == WM_CLOSE) { self->done = true; return 0; }
+                return DefWindowProcW(w, msg, wp, lp);
+            }
+        } ed;
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&Editor::Proc), &module);
+        WNDCLASSW cls = {};
+        cls.lpfnWndProc = Editor::Proc; cls.hInstance = module;
+        cls.lpszClassName = L"FrankyShaderMetadataEditor";
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+        HWND owner = GetAncestor(m_hwnd, GA_ROOT);
+        RECT bounds = {}; GetWindowRect(owner, &bounds);
+        const int width = 560, height = 650;
+        ed.window = CreateWindowExW(WS_EX_DLGMODALFRAME, cls.lpszClassName, L"Edit Shader Information",
+            WS_POPUP | WS_CAPTION | WS_SYSMENU, bounds.left + ((bounds.right-bounds.left)-width)/2,
+            bounds.top + ((bounds.bottom-bounds.top)-height)/2, width, height, owner, nullptr, module, &ed);
+        if (!ed.window) return;
+        ed.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        const auto child = [&](const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int w, int h, int control) {
+            HWND result = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x,y,w,h,ed.window,
+                reinterpret_cast<HMENU>(INT_PTR(control)),module,nullptr);
+            SendMessageW(result, WM_SETFONT, WPARAM(ed.font), TRUE); return result;
+        };
+        const wchar_t* labels[] = {L"Display name (blank = original)", L"Description (blank = original)", L"Personal notes", L"Reference URL"};
+        const std::wstring values[] = {note.name, note.description, note.notes, note.url};
+        const int ys[] = {12, 66, 166, 266}, hs[] = {25, 72, 72, 25};
+        for (int i=0; i<4; ++i)
+        {
+            child(L"STATIC",labels[i],0,12,ys[i],520,20,0);
+            ed.fields[i] = child(L"EDIT",values[i].c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL|
+                ((i==1||i==2)?ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL:0),12,ys[i]+22,520,hs[i],100+i);
+            SendMessageW(ed.fields[i],EM_SETLIMITTEXT, i==0?100:1800,0);
+        }
+        child(L"STATIC",L"Categories (select multiple; none = original)",0,12,320,520,20,0);
+        ed.category = child(L"LISTBOX",L"",WS_BORDER|WS_TABSTOP|WS_VSCROLL|LBS_MULTIPLESEL|LBS_NOINTEGRALHEIGHT,
+            12,342,520,202,200);
+        for(int i=0;i<int(std::size(CategoryFilters));++i)
+        {
+            SendMessageW(ed.category,LB_ADDSTRING,0,LPARAM(CategoryFilters[i]));
+            if(note.categories & (1UL<<i)) SendMessageW(ed.category,LB_SETSEL,TRUE,i);
+        }
+        child(L"BUTTON",L"Save",WS_TABSTOP|BS_DEFPUSHBUTTON,350,560,85,28,IDOK);
+        child(L"BUTTON",L"Cancel",WS_TABSTOP,445,560,85,28,IDCANCEL);
+        const auto alive = m_alive;
+        EnableWindow(owner,FALSE); ShowWindow(ed.window,SW_SHOW); SetFocus(ed.fields[0]);
+        MSG msg = {};
+        while(!ed.done && IsWindow(ed.window) && IsWindow(owner))
+        {
+            const BOOL result = GetMessageW(&msg,nullptr,0,0);
+            if(result<=0) { if(!result) PostQuitMessage(int(msg.wParam)); break; }
+            if(!IsDialogMessageW(ed.window,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        }
+        if(ed.accepted && *alive)
+        {
+            std::wstring* fields[] = {&note.name,&note.description,&note.notes,&note.url};
+            const wchar_t* names[] = {L"Name",L"Description",L"Notes",L"URL"};
+            const auto path = SettingsStore::Root() + L"\\ShaderMetadata";
+            const auto prefix = CustomShaders::Wide(ShaderCatalog[id].file) + L"|";
+            SettingsStore::Batch batch;
+            for(int i=0;i<4;++i)
+            {
+                wchar_t value[2048] = {}; GetWindowTextW(ed.fields[i],value,2048); *fields[i]=value;
+                SettingsStore::Put(path,(prefix+names[i]).c_str(),REG_SZ,value,DWORD((wcslen(value)+1)*sizeof(wchar_t)));
+            }
+            note.categories=0;
+            for(int i=0;i<int(std::size(CategoryFilters));++i)
+                if(SendMessageW(ed.category,LB_GETSEL,i,0)>0) note.categories|=1UL<<i;
+            SettingsStore::Put(path,(prefix+L"Categories").c_str(),REG_DWORD,&note.categories,sizeof(note.categories));
+            m_shaderNotes[ShaderCatalog[id].file]=std::move(note);
+            InvalidateRect(m_hwnd,nullptr,FALSE);
+        }
+        DestroyWindow(ed.window);
+        if(IsWindow(owner)) { EnableWindow(owner,TRUE); SetActiveWindow(owner); }
+    }
     int m_unfilteredShaderOffset = 0;
     D2D1_RECT_F m_shaderSearchBox = {};
     std::vector<int> FilteredShaders() const
     {
         auto ids = ShaderListOrder();
+        std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) {
+            return _wcsicmp(ShaderDisplayName(a).c_str(), ShaderDisplayName(b).c_str()) < 0;
+        });
         auto q = m_shaderQuery;
         std::transform(q.begin(), q.end(), q.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
         std::erase_if(ids, [&](int id) {
-            std::wstring name = ShaderCatalog[id].label;
+            std::wstring name = ShaderDisplayName(id);
             std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
             if (name.find(q) == name.npos) return true;
             const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
             if (m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
             if (m_shaderStages && !(m_shaderStages & (1UL << StageFilter(id)))) return true;
-            return m_shaderCategories && !(m_shaderCategories & (1UL << CategoryFilter(id)));
+            return m_shaderCategories && !(m_shaderCategories & CategoryMask(id));
         });
         if (m_shaderSort == 1) std::reverse(ids.begin(), ids.end());
         else if (m_shaderSort >= 2)
         {
             const auto key = [&](int id) {
-                if (m_shaderSort == 2) return CategoryFilter(id);
+                if (m_shaderSort == 2) { const DWORD mask = CategoryMask(id); for (int i = 0; i < int(std::size(CategoryFilters)); ++i) if (mask & (1UL << i)) return i; return 9; }
                 if (m_shaderSort == 3) return StageFilter(id);
                 const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
                 return int(enabled == (m_shaderSort == 5));
@@ -1956,7 +2103,7 @@ void Direct2DHostWindow::Render()
             // The card below the list names the selected shader; the rows mark
             // no selection.
             const bool on = m_pSettings->userShaders.shaders[id].enabled != 0;
-            std::wstring text = ShaderCatalog[id].label;
+            std::wstring text = ShaderDisplayName(id);
             auto label = r;
             label.left += 12;
             label.top += 7;
@@ -4754,6 +4901,24 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                                  float(GET_Y_LPARAM(lParam)) / pThis->Scale());
         return 0;
     }
+    case WM_RBUTTONUP:
+        if (pThis)
+        {
+            const float x = float(GET_X_LPARAM(lParam)) / pThis->Scale(), y = float(GET_Y_LPARAM(lParam)) / pThis->Scale();
+            for (const auto& h : pThis->m_hitRegions)
+                if (h.type == HitRegion::ShaderItem && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom)
+                {
+                    const int id = h.pageIndex;
+                    HMENU menu = CreatePopupMenu();
+                    AppendMenuW(menu, MF_STRING, 1, L"Edit Shader Information");
+                    POINT p = {GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}; ClientToScreen(hwnd,&p);
+                    const UINT cmd = TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);
+                    DestroyMenu(menu);
+                    if(cmd==1) pThis->EditShaderMetadata(id);
+                    break;
+                }
+        }
+        return 0;
     case WM_LBUTTONDBLCLK:
     {
         if (pThis)

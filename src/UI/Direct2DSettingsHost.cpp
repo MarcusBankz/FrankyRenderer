@@ -751,19 +751,21 @@ class Direct2DHostWindow
         int id = -1;
         if (!(flags & (MK_LBUTTON | MK_RBUTTON)) && m_deleteTab.empty())
             for (const auto& h : m_hitRegions)
-                if (h.type == HitRegion::ShaderItem && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom) { id=h.pageIndex; break; }
+                if ((h.type == HitRegion::ShaderItem || h.type == HitRegion::ShaderFilter) && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom) { id=h.type==HitRegion::ShaderFilter ? -2 : h.pageIndex; break; }
         if (id == m_tooltipShader) return;
         HideShaderTooltip();
         m_tooltipShader = id;
-        if (id >= 0) SetTimer(m_hwnd, 21, 2000, nullptr);
+        if (id != -1) SetTimer(m_hwnd, 21, 2000, nullptr);
     }
     void ShowShaderTooltip()
     {
         KillTimer(m_hwnd, 21);
         const int id = m_tooltipShader;
-        if (id < 0 || !ShaderListed(id)) return;
+        if (id != -2 && (id < 0 || !ShaderListed(id))) return;
         POINT p = {}; GetCursorPos(&p);
         if (WindowFromPoint(p) != m_hwnd) return;
+        if(id==-2) m_shaderTooltipText=L"Sort or filter the shader list by category, processing stage, or enabled status. Sorting does not change the rendering chain.";
+        else {
         m_shaderTooltipText = ShaderDisplayName(id) + L"\n" + ShaderDescription(id) + L"\nCategory: ";
         const DWORD mask = CategoryMask(id);
         for (int i=0;i<int(std::size(CategoryFilters));++i) if(mask & (1UL<<i)) { m_shaderTooltipText += CategoryFilters[i]; m_shaderTooltipText += L"; "; }
@@ -771,6 +773,7 @@ class Direct2DHostWindow
         const auto& note=Note(id);
         if(!note.notes.empty()) m_shaderTooltipText += L"\nNotes: " + note.notes;
         if(!note.url.empty()) m_shaderTooltipText += L"\nReference: " + note.url;
+        }
         m_shaderTooltip = CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr, WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX, CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,m_hwnd,nullptr,nullptr,nullptr);
         if(!m_shaderTooltip) return;
         TOOLINFOW ti = {sizeof(ti)}; ti.uFlags = TTF_TRACK|TTF_ABSOLUTE; ti.hwnd=m_hwnd; ti.uId=1; ti.lpszText=m_shaderTooltipText.data();
@@ -1025,7 +1028,7 @@ class Direct2DHostWindow
                 if(msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX || msg==WM_CTLCOLORBTN)
                 {
                     HDC dc=reinterpret_cast<HDC>(wp);
-                    const bool field=msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX;
+                    const bool field=msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORLISTBOX || GetDlgCtrlID(reinterpret_cast<HWND>(lp))==304;
                     SetTextColor(dc,MenuColorRef(palette.textMain));
                     SetBkColor(dc,MenuColorRef(field?palette.input:palette.app));
                     return reinterpret_cast<LRESULT>(field?self->input:self->background);
@@ -1045,17 +1048,33 @@ class Direct2DHostWindow
                         SetBkMode(draw->hDC,TRANSPARENT);
                         SetTextColor(draw->hDC,MenuColorRef(save?palette.app:palette.textMain));
                         wchar_t text[128]={}; GetWindowTextW(draw->hwndItem,text,128);
-                        RECT r=draw->rcItem; DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                        RECT r=draw->rcItem;
+                        if(draw->CtlID==301 && !wcscmp(text,L"Copy"))
+                        {
+                            const int x=r.left+10,y=(r.top+r.bottom)/2-6;
+                            HPEN pen=CreatePen(PS_SOLID,1,MenuColorRef(palette.textMain));
+                            HGDIOBJ prevPen=SelectObject(draw->hDC,pen), prevBrush=SelectObject(draw->hDC,GetStockObject(NULL_BRUSH));
+                            Rectangle(draw->hDC,x,y,x+9,y+11); Rectangle(draw->hDC,x+3,y+3,x+12,y+14);
+                            SelectObject(draw->hDC,prevBrush); SelectObject(draw->hDC,prevPen); DeleteObject(pen);
+                            r.left+=18;
+                        }
+                        DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
                         if(draw->itemState&ODS_FOCUS) { InflateRect(&r,-3,-3); DrawFocusRect(draw->hDC,&r); }
                         return TRUE;
                     }
                 }
-                if(msg==WM_TIMER && wp==51) { KillTimer(w,51); SetWindowTextW(self->copy,L"Copy"); return 0; }
+                if(msg==WM_TIMER && wp==51) { KillTimer(w,51); SetWindowTextW(self->copy,L"Copy"); InvalidateRect(self->copy,nullptr,FALSE); return 0; }
+                if(msg==WM_COMMAND && LOWORD(wp)==305)
+                {
+                    for(HWND field:self->fields) SetWindowTextW(field,L"");
+                    SendMessageW(self->category,LB_SETSEL,FALSE,-1);
+                    return 0;
+                }
                 if(msg==WM_COMMAND && LOWORD(wp)>=301 && LOWORD(wp)<=303)
                 {
                     if(LOWORD(wp)==301)
                     {
-                        if(Direct2DHostWindow::CopyShaderFile(w,self->filename)) { SetWindowTextW(self->copy,L"Copied!"); SetTimer(w,51,1200,nullptr); }
+                        if(Direct2DHostWindow::CopyShaderFile(w,self->filename)) { SetWindowTextW(self->copy,L"Copied!"); InvalidateRect(self->copy,nullptr,FALSE); SetTimer(w,51,1200,nullptr); }
                     }
                     else Direct2DHostWindow::SearchShaderFile(w,self->filename,LOWORD(wp)==303);
                     return 0;
@@ -1131,6 +1150,7 @@ class Direct2DHostWindow
             SendMessageW(ed.category,LB_ADDSTRING,0,LPARAM(CategoryFilters[i]));
             if(note.categories & (1UL<<i)) SendMessageW(ed.category,LB_SETSEL,TRUE,i);
         }
+        child(L"BUTTON",L"Restore original information",WS_TABSTOP|BS_OWNERDRAW,12,656,235,28,305);
         child(L"BUTTON",L"Save",WS_TABSTOP|BS_OWNERDRAW,350,656,85,28,IDOK);
         child(L"BUTTON",L"Cancel",WS_TABSTOP|BS_OWNERDRAW,445,656,85,28,IDCANCEL);
         const auto alive = m_alive;

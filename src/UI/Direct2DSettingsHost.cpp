@@ -742,7 +742,7 @@ class Direct2DHostWindow
         if (id == m_tooltipShader) return;
         HideShaderTooltip();
         m_tooltipShader = id;
-        if (id >= 0) SetTimer(m_hwnd, 21, 400, nullptr);
+        if (id >= 0) SetTimer(m_hwnd, 21, 2000, nullptr);
     }
     void ShowShaderTooltip()
     {
@@ -2188,11 +2188,21 @@ void Direct2DHostWindow::Render()
             auto label = r;
             label.left += 12;
             label.top += 7;
+            const float metadataWidth = std::min(140.f, (r.right-r.left-58.f)*.28f);
+            const float stageRight = r.right - 56.f, stageLeft = stageRight - metadataWidth;
+            const float categoryRight = stageLeft - 8.f, categoryLeft = categoryRight - metadataWidth;
+            label.right = std::max(label.left, categoryLeft - 8.f);
             m_pRenderTarget->DrawText(text.c_str(),
                                       UINT32(text.size()),
                                       m_fmtNav.Get(),
                                       label,
-                                      on ? m_brushTextMain.Get() : m_brushTextMuted.Get());
+                                      on ? m_brushTextMain.Get() : m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            std::wstring category;
+            const auto mask = CategoryMask(id);
+            for (int c=0;c<int(std::size(CategoryFilters));++c)
+                if(mask & (1UL<<c)) { if(category.empty()) category=CategoryFilters[c]; else { category+=L" +"; break; } }
+            m_pRenderTarget->DrawText(category.c_str(), UINT32(category.size()), m_fmtValue.Get(),
+                D2D1::RectF(categoryLeft, r.top, categoryRight, r.bottom), m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             // Small switch: enables the shader without selecting it.
             const auto track = D2D1::RectF(r.right - 46, r.top + 7, r.right - 14, r.top + 25);
             // Stage information is useful even for disabled shaders.
@@ -2202,8 +2212,8 @@ void Direct2DHostWindow::Render()
                     m_pRenderTarget->DrawText(translated.c_str(),
                                               UINT32(translated.size()),
                                               m_fmtValue.Get(),
-                                              D2D1::RectF(track.left - 140, r.top, track.left - 10, r.bottom),
-                                              m_brushTextMuted.Get());
+                                              D2D1::RectF(stageLeft, r.top, stageRight, r.bottom),
+                                              m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(track, 9, 9),
                                                   on ? m_brushToggleOn.Get() : m_brushToggleOff.Get());
@@ -2232,7 +2242,7 @@ void Direct2DHostWindow::Render()
         DrawScrollbar(
             D2D1::RectF(contentX + contentW - 14, currentY + 6, contentX + contentW - 4, currentY + 6 + layoutRows * 32),
             float(m_shaderOffset), float(shaderList.size()), float(shownRows), -2);
-        currentY += 18 + layoutRows * 32;
+        currentY += 30 + layoutRows * 32;
         m_shaderList.top = std::max(m_shaderList.top, viewportTop);
         m_shaderList.bottom = std::min(m_shaderList.bottom, size.height);
     }

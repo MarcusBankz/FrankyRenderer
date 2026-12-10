@@ -98,6 +98,7 @@ class DetachedStatistics
         int total = S(8);
         for (int k = 0; k < 4; ++k)
             total += S(30) + ((collapsed & (1UL << k)) ? 0 : int(rows[k].size()) * S(24)) + S(8);
+        if (current.empty()) total += S(32);
         maxScroll = std::max(0, total - std::max(0, int(r.bottom) - h));
         scroll = std::clamp(scroll, 0, maxScroll);
         const int right = w - S(8) - (maxScroll ? S(12) : 0);
@@ -261,7 +262,10 @@ class DetachedStatistics
             }
         }
         if (current.empty())
-            Text(dc, L"Waiting for video statistics...", {S(12), h + S(120), r.right, h + S(150)}, palette.textMuted);
+        {
+            const int y = headers[3].bottom + ((collapsed & (1UL << 3)) ? 0 : int(rows[3].size()) * S(24)) + S(8);
+            Text(dc, L"Waiting for video statistics...", {S(12), y, r.right - S(12), y + S(24)}, palette.textMuted);
+        }
         if (maxScroll)
         {
             Fill(dc, track, palette.input);

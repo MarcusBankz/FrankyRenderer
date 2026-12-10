@@ -52,6 +52,8 @@ HRESULT Direct2DSettingsPage::OnActivate()
     RECT bounds;
     GetClientRect(m_Dlg, &bounds);
     preferredSize = {bounds.right - bounds.left, bounds.bottom - bounds.top};
+    IShaderComparison* comparison=nullptr;
+    config->QueryInterface(IID_PPV_ARGS(&comparison));
     view = Direct2DSettingsHost::Create(
         m_Dlg,
         bounds,
@@ -69,7 +71,8 @@ HRESULT Direct2DSettingsPage::OnActivate()
             }
             return result;
         },
-        true);
+        true, comparison);
+    if(comparison) comparison->Release();
     // Let OLE complete its own page/tab measurement before changing its frame.
     if (view)
     {

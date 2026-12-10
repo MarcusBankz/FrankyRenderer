@@ -128,6 +128,13 @@ interface __declspec(uuid("EC92B808-3418-45A7-A64B-727B759C7432")) IPlaceboSetti
     virtual HRESULT STDMETHODCALLTYPE GetStatus(PlaceboStatus*) = 0;
     virtual HRESULT STDMETHODCALLTYPE ReadPixels(int width, int height, BYTE* rgba, SIZE_T bytes) = 0;
 };
+
+// Separate interface: keep the existing settings ABI unchanged.
+interface __declspec(uuid("745E4A68-EC6B-4C13-A091-0B5709882A7E")) IShaderComparison : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE GetShaderBypass(BOOL*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShaderBypass(BOOL) = 0;
+};
 PlaceboSettings LoadSettings(const std::wstring& display = {});
 HRESULT SaveSettings(const PlaceboSettings&);
 HRESULT EnsureDisplayProfiles(const std::vector<DisplayProfiles::Device>&, const PlaceboSettings& legacy);

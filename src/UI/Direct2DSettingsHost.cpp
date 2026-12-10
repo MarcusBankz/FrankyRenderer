@@ -302,6 +302,7 @@ struct HitRegion
         ShaderSearchClear,
         ShaderFilter,
         ShaderAllOff,
+        ShaderTest,
         ShaderItem,
         ShaderToggle,
         TabClose,
@@ -581,6 +582,14 @@ class Direct2DHostWindow
     bool m_displayProfiles = false;
     std::vector<DisplayProfiles::Device> m_devices;
     std::function<HRESULT(const PlaceboSettings&)> m_preview;
+    ComPtr<IShaderComparison> m_comparison;
+    bool m_testActive=false;
+    void RefreshShaderTest()
+    {
+        BOOL active=FALSE;
+        if(m_comparison && SUCCEEDED(m_comparison->GetShaderBypass(&active)) && m_testActive!=(active!=FALSE))
+        { m_testActive=active!=FALSE; InvalidateRect(m_hwnd,nullptr,FALSE); }
+    }
     PlaceboSettings m_accepted, m_applied;
     // The choice at the top of the menu: ContentProfiles::DefaultName or a
     // profile, at first the one of the playing video. The menu edits m_editing
@@ -1280,6 +1289,7 @@ class Direct2DHostWindow
 
     ~Direct2DHostWindow()
     {
+        if(m_comparison) m_comparison->SetShaderBypass(FALSE);
         HideShaderTooltip();
         SavePosition();
         *m_alive = false;
@@ -1935,12 +1945,14 @@ void Direct2DHostWindow::Render()
         {
             const float labelWidth = std::ceil(TextWidth(label, m_fmtNav.Get(), 400, 80));
             const auto rect = D2D1::RectF(right - labelWidth - 32, currentY + 52, right, currentY + 82);
-            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, 8, 8), m_brushInputBg.Get());
+            const bool testActive=type==HitRegion::ShaderTest && m_testActive;
+            m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, 8, 8), testActive ? m_brushActiveBg.Get() : m_brushInputBg.Get());
+            if(testActive) m_pRenderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect,8,8),m_brushAccent.Get(),1.5f);
             const auto paragraph = m_fmtNav->GetParagraphAlignment();
             m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             m_fmtNav->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_pRenderTarget->DrawText(
-                label.c_str(), UINT32(label.size()), m_fmtNav.Get(), rect, m_brushTextMuted.Get());
+                label.c_str(), UINT32(label.size()), m_fmtNav.Get(), rect, testActive ? m_brushAccent.Get() : m_brushTextMuted.Get());
             m_fmtNav->SetParagraphAlignment(paragraph);
             m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             HitRegion hit;
@@ -1958,7 +1970,10 @@ void Direct2DHostWindow::Render()
         if (activeName != L"Shortcuts")
             resetLeft = button(Tr(L"Reset All"), resetLeft - 7.f, HitRegion::ResetAllBtn);
         if (activeName == L"Shaders")
+        {
             resetLeft = button(Tr(L"All Off"), resetLeft - 7.f, HitRegion::ShaderAllOff);
+            if(m_comparison) resetLeft = button(Tr(L"Test"),resetLeft-7.f,HitRegion::ShaderTest);
+        }
     }
     // The standalone settings window edits a draft; Save keeps it and shows
     // how many settings differ from what was last saved.
@@ -4460,6 +4475,14 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             ShaderFilterMenu(h.rect);
             return;
         }
+        else if (h.type == HitRegion::ShaderTest)
+        {
+            BOOL active=FALSE;
+            if(m_comparison && SUCCEEDED(m_comparison->GetShaderBypass(&active)))
+                m_comparison->SetShaderBypass(!active);
+            RefreshShaderTest();
+            return;
+        }
         else if (h.type == HitRegion::ShaderAllOff)
         {
             for (auto& shader : m_pSettings->userShaders.shaders) shader.enabled = 0;
@@ -5222,6 +5245,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return 0;
     }
     case WM_TIMER:
+        if (pThis && wParam == 22) { pThis->RefreshShaderTest(); return 0; }
         if (pThis && wParam == 21) { pThis->ShowShaderTooltip(); return 0; }
         if (pThis && wParam == 18)
         {
@@ -5348,7 +5372,8 @@ HWND Direct2DSettingsHost::Create(HWND parent,
                                   PlaceboSettings* settings,
                                   bool standalone,
                                   std::function<HRESULT(const PlaceboSettings&)> preview,
-                                  bool displayProfiles)
+                                  bool displayProfiles,
+                                  IShaderComparison* comparison)
 {
     LoadMenuAppearance();
     LoadMenuLanguage();
@@ -5372,6 +5397,7 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     Direct2DHostWindow* pHost = new Direct2DHostWindow(nullptr, settings, standalone);
 
     pHost->m_preview = std::move(preview);
+    pHost->m_comparison = comparison;
     pHost->m_displayProfiles = displayProfiles;
     if (displayProfiles)
         pHost->m_devices = DisplayProfiles::All();
@@ -5386,6 +5412,7 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     if (hwnd)
     {
         pHost->m_hwnd = hwnd;
+        if(comparison) { pHost->RefreshShaderTest(); SetTimer(hwnd,22,200,nullptr); }
     }
 
     return hwnd;

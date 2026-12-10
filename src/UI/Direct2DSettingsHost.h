@@ -14,7 +14,8 @@ class Direct2DSettingsHost
                        PlaceboSettings* settings,
                        bool standalone = false,
                        std::function<HRESULT(const PlaceboSettings&)> preview = {},
-                       bool displayProfiles = false);
+                       bool displayProfiles = false,
+                       IShaderComparison* comparison = nullptr);
     static void Destroy(HWND hwnd);
     static void Resize(HWND hwnd, const RECT& bounds);
     static void Save(HWND hwnd, PlaceboSettings* outSettings);

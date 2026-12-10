@@ -162,6 +162,7 @@ class Renderer final : public CBaseVideoRenderer,
                        public ISubRender11,
                        public ISubRenderConsumer2,
                        public IPlaceboSettings,
+                       public IShaderComparison,
                        public IPlaceboDiagnostics,
                        public IMFGetService,
                        public IMFVideoProcessor,
@@ -434,6 +435,8 @@ class Renderer final : public CBaseVideoRenderer,
     void ToggleStatistics();
     // Runs a keyboard shortcut (Shortcuts::Action) on the window thread.
     void RunShortcut(int action);
+    STDMETHODIMP GetShaderBypass(BOOL*) override;
+    STDMETHODIMP SetShaderBypass(BOOL) override;
     // The settings change itself; SetSettings adds forwarding to the playing
     // renderer when this one only serves a settings window.
     HRESULT ApplySettings(const PlaceboSettings* next);

@@ -1282,6 +1282,8 @@ STDMETHODIMP Renderer::NonDelegatingQueryInterface(REFIID id, void** out)
         return GetInterface(static_cast<ISubRender11*>(this), out);
     if (id == __uuidof(ISubRenderConsumer2) || id == __uuidof(ISubRenderConsumer) || id == __uuidof(ISubRenderOptions))
         return GetInterface(static_cast<ISubRenderConsumer2*>(this), out);
+    if (id == __uuidof(IShaderComparison))
+        return GetInterface(static_cast<IShaderComparison*>(this), out);
     if (id == __uuidof(IPlaceboSettings))
         return GetInterface(static_cast<IPlaceboSettings*>(this), out);
     if (id == __uuidof(IPlaceboDiagnostics))
@@ -2912,6 +2914,35 @@ void Renderer::ToggleStatistics()
         PostMessageW(window->GetWindowHWND(), WM_PAINT, 0, 0);
 }
 
+STDMETHODIMP Renderer::GetShaderBypass(BOOL* out)
+{
+    if (!out) return E_POINTER;
+    std::lock_guard live(LiveRenderers::lock);
+    if (auto* peer = PlayingPeer()) return peer->GetShaderBypass(out);
+    CAutoLock guard(&m_InterfaceLock);
+    *out = shadersBypassed ? TRUE : FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP Renderer::SetShaderBypass(BOOL value)
+{
+    std::lock_guard live(LiveRenderers::lock);
+    if (auto* peer = PlayingPeer()) return peer->SetShaderBypass(value);
+    CAutoLock guard(&m_InterfaceLock);
+    const bool next = value != FALSE, old = shadersBypassed;
+    if (old == next) return S_OK;
+    shadersBypassed = next;
+    backend.BypassHostShader(next);
+    const HRESULT hr = backend.SetSettings(BackendSettings(Effective(settings)));
+    if (FAILED(hr))
+    {
+        shadersBypassed = old;
+        backend.BypassHostShader(old);
+        backend.SetSettings(BackendSettings(Effective(settings)));
+    }
+    return hr;
+}
+
 void Renderer::RunShortcut(int index)
 {
     using Shortcuts::Action;
@@ -2938,15 +2969,9 @@ void Renderer::RunShortcut(int index)
     std::wstring message;
     if (action == Action::Shaders)
     {
-        PlaceboSettings current;
-        {
-            CAutoLock guard(&m_InterfaceLock);
-            shadersBypassed = !shadersBypassed;
-            backend.BypassHostShader(shadersBypassed);
-            current = settings;
-        }
-        backend.SetSettings(BackendSettings(Effective(current)));
-        message = Tr(L"Shaders") + L": " + Tr(shadersBypassed ? L"Off" : L"On");
+        BOOL bypassed=FALSE;
+        if (FAILED(GetShaderBypass(&bypassed)) || FAILED(SetShaderBypass(!bypassed))) return;
+        message = Tr(L"Shaders") + L": " + Tr(!bypassed ? L"Off" : L"On");
     }
     else if (action == Action::ResetStatistics)
     {

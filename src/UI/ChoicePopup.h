@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <functional>
 #include "UI/MenuTheme.h"
 #include "UI/Translation.h"
 
@@ -20,6 +21,13 @@ class ChoicePopup
     int checkWidth = 32;
     int width = 320, wheel = 0, dragOffset = -1;
     bool done = false, tracking = false;
+    std::function<bool(int)> onChoose;
+    std::function<bool(int)> isChecked;
+    void Choose(int index)
+    {
+        if (onChoose && !onChoose(index)) { InvalidateRect(window, nullptr, FALSE); return; }
+        selected = index; done = true;
+    }
     HFONT font = nullptr, descriptionFont = nullptr;
     bool described = false;
 
@@ -103,7 +111,7 @@ class ChoicePopup
             else
                 DrawTextW(
                     dc, labels[index].c_str(), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-            if (index == selected)
+            if (isChecked ? isChecked(index) : index == selected)
             {
                 rect.right = rect.left + checkWidth;
                 DrawTextW(dc, L"✓", 1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
@@ -160,8 +168,7 @@ class ChoicePopup
                 self->done = true;
                 break;
             case VK_RETURN:
-                self->selected = self->active;
-                self->done = true;
+                self->Choose(self->active);
                 break;
             case VK_UP:
                 self->Move(self->active - 1);
@@ -203,9 +210,7 @@ class ChoicePopup
             }
             else
             {
-                self->selected =
-                    std::min(int(self->labels.size()) - 1, self->first + int(point.y - 1) / self->rowHeight);
-                self->done = true;
+                self->Choose(std::min(int(self->labels.size()) - 1, self->first + int(point.y - 1) / self->rowHeight));
             }
             return 0;
         }

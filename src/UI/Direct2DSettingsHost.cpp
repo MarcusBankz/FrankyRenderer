@@ -724,6 +724,48 @@ class Direct2DHostWindow
     static int MinShaderListRows() { return std::min(7, MaxShaderListRows()); }
     bool m_editingShaderRows = false, m_editingShaderSearch = false;
     std::wstring m_shaderQuery;
+    HWND m_shaderTooltip = nullptr;
+    int m_tooltipShader = -1;
+    std::wstring m_shaderTooltipText;
+    void HideShaderTooltip()
+    {
+        KillTimer(m_hwnd, 21);
+        if (m_shaderTooltip) { DestroyWindow(m_shaderTooltip); m_shaderTooltip = nullptr; }
+        m_tooltipShader = -1;
+    }
+    void HoverShaderTooltip(float x, float y, WPARAM flags)
+    {
+        int id = -1;
+        if (!(flags & (MK_LBUTTON | MK_RBUTTON)) && m_deleteTab.empty())
+            for (const auto& h : m_hitRegions)
+                if (h.type == HitRegion::ShaderItem && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom) { id=h.pageIndex; break; }
+        if (id == m_tooltipShader) return;
+        HideShaderTooltip();
+        m_tooltipShader = id;
+        if (id >= 0) SetTimer(m_hwnd, 21, 400, nullptr);
+    }
+    void ShowShaderTooltip()
+    {
+        KillTimer(m_hwnd, 21);
+        const int id = m_tooltipShader;
+        if (id < 0 || !ShaderListed(id)) return;
+        POINT p = {}; GetCursorPos(&p);
+        if (WindowFromPoint(p) != m_hwnd) return;
+        m_shaderTooltipText = ShaderDisplayName(id) + L"\\n" + ShaderDescription(id) + L"\\nCategory: ";
+        const DWORD mask = CategoryMask(id);
+        for (int i=0;i<int(std::size(CategoryFilters));++i) if(mask & (1UL<<i)) { m_shaderTooltipText += CategoryFilters[i]; m_shaderTooltipText += L"; "; }
+        m_shaderTooltipText += L"\\nStage: "; m_shaderTooltipText += StageFilters[StageFilter(id)];
+        const auto& note=Note(id);
+        if(!note.notes.empty()) m_shaderTooltipText += L"\\nNotes: " + note.notes;
+        if(!note.url.empty()) m_shaderTooltipText += L"\\nReference: " + note.url;
+        m_shaderTooltip = CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr, WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX, CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,m_hwnd,nullptr,nullptr,nullptr);
+        if(!m_shaderTooltip) return;
+        TOOLINFOW ti = {sizeof(ti)}; ti.uFlags = TTF_TRACK|TTF_ABSOLUTE; ti.hwnd=m_hwnd; ti.uId=1; ti.lpszText=m_shaderTooltipText.data();
+        SendMessageW(m_shaderTooltip,TTM_ADDTOOLW,0,LPARAM(&ti));
+        SendMessageW(m_shaderTooltip,TTM_SETMAXTIPWIDTH,0,LPARAM(int(420*Scale())));
+        SendMessageW(m_shaderTooltip,TTM_TRACKPOSITION,0,MAKELPARAM(p.x+16,p.y+22));
+        SendMessageW(m_shaderTooltip,TTM_TRACKACTIVATE,TRUE,LPARAM(&ti));
+    }
     int m_shaderSort = 0, m_shaderStatus = 0;
     DWORD m_shaderStages = 0, m_shaderCategories = 0;
     static constexpr const wchar_t* StageFilters[] = {L"Input", L"Luma", L"Chroma", L"Image", L"Before Scaling", L"After Scaling", L"Output", L"Unknown"};
@@ -783,45 +825,65 @@ class Direct2DHostWindow
     }
     void ShaderFilterMenu(const D2D1_RECT_F& rect)
     {
-        // Native cascading popup, anchored to the filter button, not the list layout.
-        HMENU menu = CreatePopupMenu(), sort = CreatePopupMenu(), category = CreatePopupMenu(), stage = CreatePopupMenu(), status = CreatePopupMenu();
-        if (!menu || !sort || !category || !stage || !status)
+        const auto alive = m_alive;
+        RECT anchor = {LONG(rect.left * Scale()), LONG(rect.top * Scale()), LONG(rect.right * Scale()), LONG(rect.bottom * Scale())};
+        MapWindowPoints(m_hwnd, nullptr, reinterpret_cast<POINT*>(&anchor), 2);
+        auto apply = [&](UINT cmd) {
+            if (cmd >= 100 && cmd < 106) m_shaderSort = int(cmd - 100);
+            else if (cmd >= 200 && cmd < 200 + std::size(CategoryFilters)) m_shaderCategories ^= 1UL << (cmd - 200);
+            else if (cmd == 250) m_shaderCategories = 0;
+            else if (cmd >= 300 && cmd < 308) m_shaderStages ^= 1UL << (cmd - 300);
+            else if (cmd == 308) m_shaderStages = 0;
+            else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
+            else if (cmd == 500) { m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
+            StatisticsWindowPreferences::Write(L"MainShaderSort", DWORD(m_shaderSort));
+            StatisticsWindowPreferences::Write(L"MainShaderStatus", DWORD(m_shaderStatus));
+            StatisticsWindowPreferences::Write(L"MainShaderStages", m_shaderStages);
+            StatisticsWindowPreferences::Write(L"MainShaderCategories", m_shaderCategories);
+            m_shaderOffset = 0;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        };
+        while (*alive)
         {
-            for (HMENU h : {menu, sort, category, stage, status}) if (h) DestroyMenu(h);
-            return;
+            ChoicePopup root;
+            root.labels = {L"Sort by  ›", L"Filter by Category  ›", L"Filter by Stage  ›", L"Filter by Status  ›", L"Reset all filters", L"Done"};
+            const int group = root.Show(m_hwnd, anchor, Scale());
+            if (!*alive || group < 0 || group == 5) return;
+            if (group == 4) { apply(500); continue; }
+            ChoicePopup sub;
+            sub.labels.push_back(L"‹ Back");
+            std::vector<UINT> ids = {0};
+            auto add = [&](const wchar_t* name, UINT cmd) { sub.labels.push_back(name); ids.push_back(cmd); };
+            if (group == 0)
+            {
+                const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)"};
+                for (int i=0;i<6;++i) add(sorts[i],100+i);
+            }
+            if (group == 1)
+            {
+                add(L"All categories",250);
+                for (int i=0;i<int(std::size(CategoryFilters));++i) add(CategoryFilters[i],200+i);
+            }
+            if (group == 2)
+            {
+                add(L"All stages",308);
+                for(int i=0;i<8;++i) add(StageFilters[i],300+i);
+            }
+            if(group==3) { add(L"All",400); add(L"Enabled",401); add(L"Disabled",402); }
+            sub.isChecked = [&](int i) {
+                const UINT cmd=ids[i];
+                if(cmd>=100 && cmd<106) return m_shaderSort==int(cmd-100);
+                if(cmd>=200 && cmd<200+std::size(CategoryFilters)) return bool(m_shaderCategories & (1UL<<(cmd-200)));
+                if(cmd==250) return !m_shaderCategories;
+                if(cmd>=300 && cmd<308) return bool(m_shaderStages & (1UL<<(cmd-300)));
+                if(cmd==308) return !m_shaderStages;
+                if(cmd>=400 && cmd<403) return m_shaderStatus==int(cmd-400);
+                return false;
+            };
+            sub.onChoose = [&](int i) { if(!*alive || !i) return true; apply(ids[i]); return false; };
+            const int choice=sub.Show(m_hwnd,anchor,Scale());
+            if(!*alive || choice<0) return;
         }
-        const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)"};
-        const wchar_t* statuses[] = {L"All", L"Enabled", L"Disabled"};
-        for (int i = 0; i < 6; ++i) AppendMenuW(sort, MF_STRING | (m_shaderSort == i ? MF_CHECKED : 0), 100 + i, sorts[i]);
-        AppendMenuW(category, MF_STRING | (!m_shaderCategories ? MF_CHECKED : 0), 250, L"All categories");
-        for (int i = 0; i < int(std::size(CategoryFilters)); ++i) AppendMenuW(category, MF_STRING | (m_shaderCategories & (1UL << i) ? MF_CHECKED : 0), 200 + i, CategoryFilters[i]);
-        AppendMenuW(stage, MF_STRING | (!m_shaderStages ? MF_CHECKED : 0), 308, L"All stages");
-        for (int i = 0; i < 8; ++i) AppendMenuW(stage, MF_STRING | (m_shaderStages & (1UL << i) ? MF_CHECKED : 0), 300 + i, StageFilters[i]);
-        for (int i = 0; i < 3; ++i) AppendMenuW(status, MF_STRING | (m_shaderStatus == i ? MF_CHECKED : 0), 400 + i, statuses[i]);
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sort), L"Sort by");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(category), L"Filter by Category");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(stage), L"Filter by Stage");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(status), L"Filter by Status");
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, 500, L"Reset all filters");
-        POINT p = {LONG(rect.left * Scale()), LONG(rect.bottom * Scale())};
-        ClientToScreen(m_hwnd, &p);
-        const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, m_hwnd, nullptr);
-        DestroyMenu(menu);
-        if (!cmd) return;
-        if (cmd >= 100 && cmd < 106) m_shaderSort = int(cmd - 100);
-        else if (cmd >= 200 && cmd < 200 + std::size(CategoryFilters)) m_shaderCategories ^= 1UL << (cmd - 200);
-        else if (cmd == 250) m_shaderCategories = 0;
-        else if (cmd >= 300 && cmd < 308) m_shaderStages ^= 1UL << (cmd - 300);
-        else if (cmd == 308) m_shaderStages = 0;
-        else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
-        else if (cmd == 500) { m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
-        StatisticsWindowPreferences::Write(L"MainShaderSort", DWORD(m_shaderSort));
-        StatisticsWindowPreferences::Write(L"MainShaderStatus", DWORD(m_shaderStatus));
-        StatisticsWindowPreferences::Write(L"MainShaderStages", m_shaderStages);
-        StatisticsWindowPreferences::Write(L"MainShaderCategories", m_shaderCategories);
-        m_shaderOffset = 0;
-        InvalidateRect(m_hwnd, nullptr, FALSE);
     }
     // Metadata editor is independent of the shader file and renderer settings.
     void EditShaderMetadata(int id)
@@ -1050,6 +1112,7 @@ class Direct2DHostWindow
 
     ~Direct2DHostWindow()
     {
+        HideShaderTooltip();
         SavePosition();
         *m_alive = false;
         StopShortcutCapture();
@@ -4074,6 +4137,7 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
 
 void Direct2DHostWindow::OnLButtonDown(float x, float y)
 {
+    HideShaderTooltip();
     StopNumberRepeat();
     // Any click ends waiting for keys; a click on the same field only ends it.
     const int capturing = m_shortcutCapture;
@@ -4453,6 +4517,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
 {
     TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, m_hwnd, 0};
     TrackMouseEvent(&tracking);
+    HoverShaderTooltip(x,y,flags);
     if (!m_deleteTab.empty())
     {
         m_dialogMouse = D2D1::Point2F(x, y);
@@ -4562,6 +4627,7 @@ void Direct2DHostWindow::OnLButtonUp(float x, float y)
 
 void Direct2DHostWindow::OnMouseWheel(short delta, float x, float y)
 {
+    HideShaderTooltip();
     if (!m_deleteTab.empty())
         return;
     if (m_shaderList.right > m_shaderList.left && x >= m_shaderList.left && x <= m_shaderList.right &&
@@ -4972,6 +5038,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return 0;
     }
     case WM_TIMER:
+        if (pThis && wParam == 21) { pThis->ShowShaderTooltip(); return 0; }
         if (pThis && wParam == 18)
         {
             auto control = pThis->m_stepControl;
@@ -5016,8 +5083,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         }
         break;
     case WM_MOUSELEAVE:
-        if (pThis)
-            pThis->Hover(-1);
+        if (pThis) { pThis->HideShaderTooltip(); pThis->Hover(-1); }
         return 0;
     case WM_MOUSEMOVE:
     {

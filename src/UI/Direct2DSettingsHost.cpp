@@ -845,6 +845,13 @@ class Direct2DHostWindow
         const auto& note = Note(id);
         return note.description.empty() ? ShaderCatalog[id].help : note.description;
     }
+    static std::vector<int> AlphabeticalCategories()
+    {
+        std::vector<int> ids;
+        for(int i=0;i<int(std::size(CategoryFilters));++i) ids.push_back(i);
+        std::sort(ids.begin(),ids.end(),[](int a,int b){return _wcsicmp(CategoryFilters[a],CategoryFilters[b])<0;});
+        return ids;
+    }
     DWORD CategoryMask(int id) const
     {
         const auto& note = Note(id);
@@ -944,7 +951,7 @@ class Direct2DHostWindow
             if (group == 1)
             {
                 add(L"All categories",250);
-                for (int i=0;i<int(std::size(CategoryFilters));++i) add(CategoryFilters[i],200+i);
+                for (int i:AlphabeticalCategories()) add(CategoryFilters[i],200+i);
             }
             if (group == 2)
             {
@@ -1011,8 +1018,31 @@ class Direct2DHostWindow
             HWND window = nullptr, fields[4] = {}, category = nullptr;
             HFONT font = nullptr, headingFont = nullptr;
             HBRUSH background = nullptr, input = nullptr;
-            HWND copy = nullptr;
+            HWND copy = nullptr, summary = nullptr;
+            DWORD originalMask=0;
+            std::vector<int> categoryIds;
             std::string filename;
+            DWORD Selection() const
+            {
+                DWORD mask=0;
+                for(int row=0;row<int(categoryIds.size());++row)
+                    if(SendMessageW(category,LB_GETSEL,row,0)>0) mask|=1UL<<categoryIds[row];
+                return mask;
+            }
+            void Select(DWORD mask)
+            {
+                for(int row=0;row<int(categoryIds.size());++row)
+                    SendMessageW(category,LB_SETSEL,!!(mask&(1UL<<categoryIds[row])),row);
+                UpdateSummary(); InvalidateRect(category,nullptr,FALSE);
+            }
+            void UpdateSummary()
+            {
+                DWORD mask=Selection(); if(!mask) mask=originalMask;
+                std::wstring text=L"Current: "; bool first=true;
+                for(int id:categoryIds) if(mask&(1UL<<id)) { if(!first) text+=L", "; text+=Direct2DHostWindow::CategoryFilters[id]; first=false; }
+                if(mask==originalMask) text+=L" (original)";
+                SetWindowTextW(summary,text.c_str());
+            }
             bool done = false, accepted = false;
             static LRESULT CALLBACK Proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             {
@@ -1037,9 +1067,27 @@ class Direct2DHostWindow
                 {
                     RECT r={}; GetClientRect(w,&r); FillRect(reinterpret_cast<HDC>(wp),&r,self->background); return 1;
                 }
+                if(msg==WM_MEASUREITEM && wp==200)
+                {
+                    auto* measure=reinterpret_cast<MEASUREITEMSTRUCT*>(lp); measure->itemHeight=23; return TRUE;
+                }
                 if(msg==WM_DRAWITEM)
                 {
                     const auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+                    if(draw && draw->CtlType==ODT_LISTBOX && draw->CtlID==200 && draw->itemID!=UINT(-1))
+                    {
+                        const bool selected=(draw->itemState&ODS_SELECTED)!=0;
+                        HBRUSH bg=CreateSolidBrush(MenuColorRef(palette.input)); FillRect(draw->hDC,&draw->rcItem,bg); DeleteObject(bg);
+                        RECT r=draw->rcItem; RECT check={r.left+6,r.top+4,r.left+20,r.top+18};
+                        HBRUSH fill=CreateSolidBrush(MenuColorRef(selected?palette.accent:palette.app)); FillRect(draw->hDC,&check,fill); DeleteObject(fill);
+                        HBRUSH border=CreateSolidBrush(MenuColorRef(selected?palette.accent:palette.textMuted)); FrameRect(draw->hDC,&check,border); DeleteObject(border);
+                        if(selected) { HPEN pen=CreatePen(PS_SOLID,2,MenuColorRef(palette.app)); auto old=SelectObject(draw->hDC,pen); MoveToEx(draw->hDC,check.left+3,check.top+7,nullptr); LineTo(draw->hDC,check.left+6,check.top+10); LineTo(draw->hDC,check.right-2,check.top+3); SelectObject(draw->hDC,old); DeleteObject(pen); }
+                        wchar_t name[128]={}; SendMessageW(draw->hwndItem,LB_GETTEXT,draw->itemID,LPARAM(name));
+                        SetBkMode(draw->hDC,TRANSPARENT); SetTextColor(draw->hDC,MenuColorRef(palette.textMain)); r.left+=28;
+                        DrawTextW(draw->hDC,name,-1,&r,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                        if(draw->itemState&ODS_FOCUS) DrawFocusRect(draw->hDC,&draw->rcItem);
+                        return TRUE;
+                    }
                     if(draw && draw->CtlType==ODT_BUTTON)
                     {
                         const bool save=draw->CtlID==IDOK, down=(draw->itemState&ODS_SELECTED)!=0;
@@ -1066,10 +1114,11 @@ class Direct2DHostWindow
                     }
                 }
                 if(msg==WM_TIMER && wp==51) { KillTimer(w,51); SetWindowTextW(self->copy,L"Copy"); InvalidateRect(self->copy,nullptr,FALSE); return 0; }
+                if(msg==WM_COMMAND && LOWORD(wp)==200 && HIWORD(wp)==LBN_SELCHANGE) { self->UpdateSummary(); return 0; }
                 if(msg==WM_COMMAND && LOWORD(wp)==305)
                 {
                     for(HWND field:self->fields) SetWindowTextW(field,L"");
-                    SendMessageW(self->category,LB_SETSEL,FALSE,-1);
+                    self->Select(self->originalMask);
                     return 0;
                 }
                 if(msg==WM_COMMAND && LOWORD(wp)>=301 && LOWORD(wp)<=303)
@@ -1092,6 +1141,8 @@ class Direct2DHostWindow
             }
         } ed;
         ed.filename=ShaderCatalog[id].file;
+        ed.originalMask=1UL<<CategoryFilter(id);
+        ed.categoryIds=AlphabeticalCategories();
         HMODULE module = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&Editor::Proc), &module);
@@ -1145,13 +1196,11 @@ class Direct2DHostWindow
             SendMessageW(ed.fields[i],EM_SETLIMITTEXT, i==0?100:1800,0);
         }
         child(L"STATIC",L"Categories (select multiple; none = original)",0,12,418,520,20,0);
-        ed.category = child(L"LISTBOX",L"",WS_BORDER|WS_TABSTOP|WS_VSCROLL|LBS_MULTIPLESEL|LBS_NOINTEGRALHEIGHT,
-            12,440,520,202,200);
-        for(int i=0;i<int(std::size(CategoryFilters));++i)
-        {
-            SendMessageW(ed.category,LB_ADDSTRING,0,LPARAM(CategoryFilters[i]));
-            if(note.categories & (1UL<<i)) SendMessageW(ed.category,LB_SETSEL,TRUE,i);
-        }
+        ed.summary=child(L"STATIC",L"",SS_NOPREFIX|SS_ENDELLIPSIS,12,440,520,22,306);
+        ed.category = child(L"LISTBOX",L"",WS_BORDER|WS_TABSTOP|WS_VSCROLL|LBS_MULTIPLESEL|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS,
+            12,464,520,178,200);
+        for(int i:ed.categoryIds) SendMessageW(ed.category,LB_ADDSTRING,0,LPARAM(CategoryFilters[i]));
+        ed.Select(CategoryMask(id));
         child(L"BUTTON",L"Restore original information",WS_TABSTOP|BS_OWNERDRAW,12,656,235,28,305);
         child(L"BUTTON",L"Save",WS_TABSTOP|BS_OWNERDRAW,350,656,85,28,IDOK);
         child(L"BUTTON",L"Cancel",WS_TABSTOP|BS_OWNERDRAW,445,656,85,28,IDCANCEL);
@@ -1176,9 +1225,8 @@ class Direct2DHostWindow
                 wchar_t value[2048] = {}; GetWindowTextW(ed.fields[i],value,2048); *fields[i]=value;
                 SettingsStore::Put(path,(prefix+names[i]).c_str(),REG_SZ,value,DWORD((wcslen(value)+1)*sizeof(wchar_t)));
             }
-            note.categories=0;
-            for(int i=0;i<int(std::size(CategoryFilters));++i)
-                if(SendMessageW(ed.category,LB_GETSEL,i,0)>0) note.categories|=1UL<<i;
+            note.categories=ed.Selection();
+            if(note.categories==ed.originalMask) note.categories=0;
             SettingsStore::Put(path,(prefix+L"Categories").c_str(),REG_DWORD,&note.categories,sizeof(note.categories));
             m_shaderNotes[ShaderCatalog[id].file]=std::move(note);
             InvalidateRect(m_hwnd,nullptr,FALSE);

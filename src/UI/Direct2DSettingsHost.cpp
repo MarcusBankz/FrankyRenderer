@@ -767,8 +767,7 @@ class Direct2DHostWindow
         if(id==-2) m_shaderTooltipText=L"Sort or filter the shader list by category, processing stage, or enabled status. Sorting does not change the rendering chain.";
         else {
         m_shaderTooltipText = ShaderDisplayName(id) + L"\n" + ShaderDescription(id) + L"\nCategory: ";
-        const DWORD mask = CategoryMask(id);
-        for (int i=0;i<int(std::size(CategoryFilters));++i) if(mask & (1UL<<i)) { m_shaderTooltipText += CategoryFilters[i]; m_shaderTooltipText += L"; "; }
+        m_shaderTooltipText += CategoryText(id);
         m_shaderTooltipText += L"\nStages: "; m_shaderTooltipText += StageText(id);
         const auto& note=Note(id);
         if(!note.notes.empty()) m_shaderTooltipText += L"\nNotes: " + note.notes;
@@ -851,6 +850,18 @@ class Direct2DHostWindow
         for(int i=0;i<int(std::size(CategoryFilters));++i) ids.push_back(i);
         std::sort(ids.begin(),ids.end(),[](int a,int b){return _wcsicmp(CategoryFilters[a],CategoryFilters[b])<0;});
         return ids;
+    }
+    std::wstring CategoryText(int id) const
+    {
+        std::wstring text;
+        const DWORD mask = CategoryMask(id);
+        for(int c : AlphabeticalCategories())
+            if(mask & (1UL << c))
+            {
+                if(!text.empty()) text += L", ";
+                text += CategoryFilters[c];
+            }
+        return text;
     }
     DWORD CategoryMask(int id) const
     {
@@ -2347,29 +2358,15 @@ void Direct2DHostWindow::Render()
             m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
-    const float viewportTop = currentY;
-    const size_t fixedHitCount = m_hitRegions.size();
-    m_pRenderTarget->PushAxisAlignedClip(D2D1::RectF(sidebarW, viewportTop, size.width, size.height),
-                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    m_pRenderTarget->PushLayer(D2D1::LayerParameters(D2D1::RectF(sidebarW, viewportTop, size.width, size.height),
-                                                     nullptr,
-                                                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                     D2D1::Matrix3x2F::Identity(),
-                                                     .3f + .7f * m_contentProgress),
-                               nullptr);
-    currentY -= m_scrollY;
-    m_shaderList = {};
-    if (!isSearching && m_pages[m_activePage].name == L"Shaders")
+    // One shared set of responsive bounds for fixed headings and scrolling rows.
+    const float rowLeft = contentX + 6.f, rowRight = contentX + contentW - 20.f;
+    const float stageRight = rowRight - 56.f;
+    const float stageLeft = stageRight - std::min(140.f, std::max(0.f,(rowRight-rowLeft-58.f)*.28f));
+    const float categoryRight = stageLeft - 8.f;
+    const float categoryLeft = categoryRight - std::max(0.f,(categoryRight-rowLeft-20.f)*.54f);
+    if (!isSearching && activeName == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
-        const auto shaderList = FilteredShaders();
-        const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
-        const int layoutRows = std::max(1, shownRows);
-        constexpr float rowsHeaderHeight = 66.f;
-        m_shaderList = D2D1::RectF(
-            contentX, currentY, contentX + contentW, currentY + rowsHeaderHeight + 18 + layoutRows * 32);
-        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_shaderList, 8, 8), m_brushBgCard.Get());
-
         // This slider changes the settings window only, not the renderer.
         const float right = contentX + contentW - 16.f;
         const float trackRight = right - 44.f;
@@ -2407,24 +2404,44 @@ void Direct2DHostWindow::Render()
         rowsValue.rect = D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f);
         m_hitRegions.push_back(rowsValue);
         const float columnY = currentY + 38.f;
-        const float rowLeft = contentX + 6.f, rowRight = contentX + contentW - 20.f;
-        const float metadataWidth = std::min(140.f, (rowRight-rowLeft-58.f)*.28f);
-        const float stageRight = rowRight - 56.f, stageLeft = stageRight - metadataWidth;
-        const float categoryRight = stageLeft - 8.f, categoryLeft = categoryRight - metadataWidth;
         const auto header = [&](const wchar_t* label, float left, float right, bool centered)
         {
             const auto text = Tr(label);
             m_fmtNav->SetTextAlignment(centered ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
             m_pRenderTarget->DrawText(text.c_str(), UINT32(text.size()), m_fmtNav.Get(),
-                D2D1::RectF(left,columnY+3.f,right,columnY+25.f),m_brushTextMain.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                D2D1::RectF(left,columnY+3.f,right,columnY+25.f),m_brushTextMuted.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         };
-        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rowLeft,columnY,rowRight,columnY+28.f),4,4),m_brushInputBg.Get());
+        m_pRenderTarget->FillRectangle(D2D1::RectF(contentX,columnY,contentX+contentW,columnY+28.f),m_brushBgCard.Get());
         header(L"Shader",rowLeft+12.f,std::max(rowLeft+12.f,categoryLeft-8.f),false);
         header(L"Category",categoryLeft,categoryRight,true);
         header(L"Stage",stageLeft,stageRight,true);
         header(L"Status",rowRight-53.f,rowRight-3.f,true);
-        currentY += rowsHeaderHeight;
+        m_pRenderTarget->DrawLine(D2D1::Point2F(rowLeft,columnY+27.f),D2D1::Point2F(rowRight,columnY+27.f),m_brushBorderCard.Get());
+        currentY += 66.f;
+    }
+    const float viewportTop = currentY;
+    const size_t fixedHitCount = m_hitRegions.size();
+    m_pRenderTarget->PushAxisAlignedClip(D2D1::RectF(sidebarW, viewportTop, size.width, size.height),
+                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    m_pRenderTarget->PushLayer(D2D1::LayerParameters(D2D1::RectF(sidebarW, viewportTop, size.width, size.height),
+                                                     nullptr,
+                                                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                     D2D1::Matrix3x2F::Identity(),
+                                                     .3f + .7f * m_contentProgress),
+                               nullptr);
+    currentY -= m_scrollY;
+    m_shaderList = {};
+    if (!isSearching && m_pages[m_activePage].name == L"Shaders")
+    {
+        ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
+        const auto shaderList = FilteredShaders();
+        const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
+        const int layoutRows = std::max(1, shownRows);
+        m_shaderList = D2D1::RectF(
+            contentX, currentY, contentX + contentW, currentY + 18 + layoutRows * 32);
+        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_shaderList, 8, 8), m_brushBgCard.Get());
+
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - shownRows));
         for (int row = 0; row < shownRows; row++)
         {
@@ -2441,21 +2458,26 @@ void Direct2DHostWindow::Render()
             auto label = r;
             label.left += 12;
             label.top += 7;
-            const float metadataWidth = std::min(140.f, (r.right-r.left-58.f)*.28f);
-            const float stageRight = r.right - 56.f, stageLeft = stageRight - metadataWidth;
-            const float categoryRight = stageLeft - 8.f, categoryLeft = categoryRight - metadataWidth;
             label.right = std::max(label.left, categoryLeft - 8.f);
             m_pRenderTarget->DrawText(text.c_str(),
                                       UINT32(text.size()),
                                       m_fmtNav.Get(),
                                       label,
                                       on ? m_brushTextMain.Get() : m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            std::wstring category;
-            const auto mask = CategoryMask(id);
-            for (int c=0;c<int(std::size(CategoryFilters));++c)
-                if(mask & (1UL<<c)) { if(category.empty()) category=CategoryFilters[c]; else { category+=L" +"; break; } }
-            m_pRenderTarget->DrawText(category.c_str(), UINT32(category.size()), m_fmtValue.Get(),
-                D2D1::RectF(categoryLeft, r.top, categoryRight, r.bottom), m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const auto category = CategoryText(id);
+            ComPtr<IDWriteTextLayout> categoryLayout;
+            if (categoryRight > categoryLeft && SUCCEEDED(m_pDWriteFactory->CreateTextLayout(
+                category.c_str(), UINT32(category.size()), m_fmtValue.Get(), categoryRight-categoryLeft, r.bottom-r.top,
+                categoryLayout.GetAddressOf())))
+            {
+                const DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+                ComPtr<IDWriteInlineObject> ellipsis;
+                categoryLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                if(SUCCEEDED(m_pDWriteFactory->CreateEllipsisTrimmingSign(m_fmtValue.Get(),ellipsis.GetAddressOf())))
+                    categoryLayout->SetTrimming(&trimming,ellipsis.Get());
+                m_pRenderTarget->DrawTextLayout(D2D1::Point2F(categoryLeft,r.top),categoryLayout.Get(),
+                    m_brushTextMuted.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
             // Small switch: enables the shader without selecting it.
             const auto track = D2D1::RectF(r.right - 46, r.top + 7, r.right - 14, r.top + 25);
             // Stage information is useful even for disabled shaders.

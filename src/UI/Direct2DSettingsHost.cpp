@@ -296,6 +296,7 @@ struct HitRegion
         ShaderRowsValue,
         ShaderSearch,
         ShaderSearchClear,
+        ShaderFilter,
         ShaderAllOff,
         ShaderItem,
         ShaderToggle,
@@ -723,6 +724,64 @@ class Direct2DHostWindow
     static int MinShaderListRows() { return std::min(7, MaxShaderListRows()); }
     bool m_editingShaderRows = false, m_editingShaderSearch = false;
     std::wstring m_shaderQuery;
+    int m_shaderSort = 0, m_shaderStatus = 0;
+    DWORD m_shaderStages = 0, m_shaderCategories = 0;
+    static constexpr const wchar_t* StageFilters[] = {L"Input", L"Luma", L"Chroma", L"Image", L"Before Scaling", L"After Scaling", L"Output", L"Unknown"};
+    static constexpr const wchar_t* CategoryFilters[] = {L"Sharpening", L"Edge Cleanup", L"Chroma", L"Denoising", L"Debanding", L"Detail / Contrast", L"Image Upscaling", L"Anime Upscaling", L"Image Downscaling", L"Uncategorized"};
+    static int StageFilter(int id)
+    {
+        const std::wstring_view label = ShaderStageLabel(ShaderStage(id));
+        for (int i = 0; i < 7; ++i) if (label == StageFilters[i]) return i;
+        return 7;
+    }
+    static int CategoryFilter(int id)
+    {
+        const std::wstring_view label = ShaderCatalog[id].category;
+        for (int i = 0; i < 9; ++i) if (label == CategoryFilters[i]) return i;
+        return 9;
+    }
+    void ShaderFilterMenu(const D2D1_RECT_F& rect)
+    {
+        // Native cascading popup, anchored to the filter button, not the list layout.
+        HMENU menu = CreatePopupMenu(), sort = CreatePopupMenu(), category = CreatePopupMenu(), stage = CreatePopupMenu(), status = CreatePopupMenu();
+        if (!menu || !sort || !category || !stage || !status)
+        {
+            for (HMENU h : {menu, sort, category, stage, status}) if (h) DestroyMenu(h);
+            return;
+        }
+        const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)"};
+        const wchar_t* statuses[] = {L"All", L"Enabled", L"Disabled"};
+        for (int i = 0; i < 6; ++i) AppendMenuW(sort, MF_STRING | (m_shaderSort == i ? MF_CHECKED : 0), 100 + i, sorts[i]);
+        AppendMenuW(category, MF_STRING | (!m_shaderCategories ? MF_CHECKED : 0), 210, L"All categories");
+        for (int i = 0; i < 10; ++i) AppendMenuW(category, MF_STRING | (m_shaderCategories & (1UL << i) ? MF_CHECKED : 0), 200 + i, CategoryFilters[i]);
+        AppendMenuW(stage, MF_STRING | (!m_shaderStages ? MF_CHECKED : 0), 308, L"All stages");
+        for (int i = 0; i < 8; ++i) AppendMenuW(stage, MF_STRING | (m_shaderStages & (1UL << i) ? MF_CHECKED : 0), 300 + i, StageFilters[i]);
+        for (int i = 0; i < 3; ++i) AppendMenuW(status, MF_STRING | (m_shaderStatus == i ? MF_CHECKED : 0), 400 + i, statuses[i]);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sort), L"Sort by");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(category), L"Filter by Category");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(stage), L"Filter by Stage");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(status), L"Filter by Status");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, 500, L"Reset all filters");
+        POINT p = {LONG(rect.left * Scale()), LONG(rect.bottom * Scale())};
+        ClientToScreen(m_hwnd, &p);
+        const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, m_hwnd, nullptr);
+        DestroyMenu(menu);
+        if (!cmd) return;
+        if (cmd >= 100 && cmd < 106) m_shaderSort = int(cmd - 100);
+        else if (cmd >= 200 && cmd < 210) m_shaderCategories ^= 1UL << (cmd - 200);
+        else if (cmd == 210) m_shaderCategories = 0;
+        else if (cmd >= 300 && cmd < 308) m_shaderStages ^= 1UL << (cmd - 300);
+        else if (cmd == 308) m_shaderStages = 0;
+        else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
+        else if (cmd == 500) { m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
+        StatisticsWindowPreferences::Write(L"MainShaderSort", DWORD(m_shaderSort));
+        StatisticsWindowPreferences::Write(L"MainShaderStatus", DWORD(m_shaderStatus));
+        StatisticsWindowPreferences::Write(L"MainShaderStages", m_shaderStages);
+        StatisticsWindowPreferences::Write(L"MainShaderCategories", m_shaderCategories);
+        m_shaderOffset = 0;
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
     int m_unfilteredShaderOffset = 0;
     D2D1_RECT_F m_shaderSearchBox = {};
     std::vector<int> FilteredShaders() const
@@ -733,8 +792,23 @@ class Direct2DHostWindow
         std::erase_if(ids, [&](int id) {
             std::wstring name = ShaderCatalog[id].label;
             std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
-            return name.find(q) == name.npos;
+            if (name.find(q) == name.npos) return true;
+            const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
+            if (m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
+            if (m_shaderStages && !(m_shaderStages & (1UL << StageFilter(id)))) return true;
+            return m_shaderCategories && !(m_shaderCategories & (1UL << CategoryFilter(id)));
         });
+        if (m_shaderSort == 1) std::reverse(ids.begin(), ids.end());
+        else if (m_shaderSort >= 2)
+        {
+            const auto key = [&](int id) {
+                if (m_shaderSort == 2) return CategoryFilter(id);
+                if (m_shaderSort == 3) return StageFilter(id);
+                const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
+                return int(enabled == (m_shaderSort == 5));
+            };
+            std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) { return key(a) < key(b); });
+        }
         return ids;
     }
     void SetShaderQuery(const std::wstring& q)
@@ -813,6 +887,10 @@ class Direct2DHostWindow
         if (!m_editing.empty())
             LoadEditTarget();
         ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(L"MainShaderRows", 15), 1UL, 128UL));
+        m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(L"MainShaderSort", 0)));
+        m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(L"MainShaderStatus", 0)));
+        m_shaderStages = StatisticsWindowPreferences::Read(L"MainShaderStages", 0) & 255;
+        m_shaderCategories = StatisticsWindowPreferences::Read(L"MainShaderCategories", 0) & 1023;
         InitPages();
         RestorePosition();
         InitD2D();
@@ -1606,9 +1684,19 @@ void Direct2DHostWindow::Render()
             {
                 const float available = resetLeft - contentX - 8.f;
                 if (available < 125.f) currentY += 38.f;
-                const float width = std::min(260.f, available < 125.f ? contentW : available);
+                const float width = std::min(260.f, std::max(60.f, (available < 125.f ? contentW : available) - 38.f));
                 m_shaderSearchBox = D2D1::RectF(contentX, currentY, contentX + width, currentY + 30.f);
                 DrawSearchBox(m_shaderSearchBox, true);
+                const auto filter = D2D1::RectF(m_shaderSearchBox.right + 6, currentY, m_shaderSearchBox.right + 36, currentY + 30);
+                const bool active = m_shaderSort || m_shaderStatus || m_shaderStages || m_shaderCategories;
+                m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(filter, 6, 6), active ? m_brushActiveBg.Get() : m_brushInputBg.Get());
+                auto brush = active ? m_brushAccent.Get() : m_brushTextMuted.Get();
+                for (int line = 0; line < 3; ++line)
+                    m_pRenderTarget->DrawLine(D2D1::Point2F(filter.left + 7 + line * 3, filter.top + 9 + line * 6), D2D1::Point2F(filter.right - 7 - line * 3, filter.top + 9 + line * 6), brush, 1.5f);
+                HitRegion filterHit;
+                filterHit.type = HitRegion::ShaderFilter;
+                filterHit.rect = filter;
+                m_hitRegions.push_back(filterHit);
             }
             if (page.name != L"Shaders" && tabs.size() > 1)
             {
@@ -1879,8 +1967,7 @@ void Direct2DHostWindow::Render()
                                       on ? m_brushTextMain.Get() : m_brushTextMuted.Get());
             // Small switch: enables the shader without selecting it.
             const auto track = D2D1::RectF(r.right - 46, r.top + 7, r.right - 14, r.top + 25);
-            // Where the shader runs; only switched-on shaders read their file.
-            if (on)
+            // Stage information is useful even for disabled shaders.
                 if (const auto stage = std::wstring(ShaderStageLabel(ShaderStage(id))); !stage.empty())
                 {
                     const auto translated = Tr(stage.c_str());
@@ -3978,6 +4065,11 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             m_scrollY = 0;
             m_searchFocused = true;
             BeginEdit(nullptr, SearchEditRect(m_searchBox));
+        }
+        else if (h.type == HitRegion::ShaderFilter)
+        {
+            ShaderFilterMenu(h.rect);
+            return;
         }
         else if (h.type == HitRegion::ShaderAllOff)
         {

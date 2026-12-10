@@ -1506,10 +1506,21 @@ void Renderer::ResetFields(bool preserveBlackBars, bool preserveVideo)
 
 HRESULT Renderer::BreakConnect()
 {
-    // Retired video windows must not intercept shortcuts intended for a new graph.
-    if (window && window->GetWindowHWND())
-        StatisticsKey::Detach(window->GetWindowHWND());
-    SetShaderBypass(FALSE);
+    // A property page can keep this COM object alive after its graph retires.
+    // Hide the old child immediately, and do not forward its teardown to a new peer.
+    if (window && window->WindowExists())
+    {
+        const HWND retired = window->GetWindowHWND();
+        StatisticsKey::Detach(retired);
+        ShowWindowAsync(retired, SW_HIDE);
+        SetWindowPos(retired, HWND_BOTTOM, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
+    }
+    {
+        CAutoLock guard(&m_InterfaceLock);
+        shadersBypassed = false;
+        backend.BypassHostShader(false);
+    }
     ClearInbound();
     dv.Cancel();
     dv.Disconnect();
@@ -1517,11 +1528,11 @@ HRESULT Renderer::BreakConnect()
     ClearFileMetadata();
     backend.SetSourceCodec({});
     ResetFields(false);
-    // Disconnect, unlike a temporary graph Stop, really retires this image
-    // and releases native HDR output before another stream takes its place.
-    const auto redraw = backend.TryPresent(true);
-    if (FAILED(redraw))
-        Trace("Disconnected background redraw failed result=%08lX", static_cast<unsigned long>(redraw));
+    // Release the retired swapchain even if the settings page holds a reference.
+    // PrepareWindow binds it again on a genuine reconnect.
+    const auto released = backend.SetWindow(nullptr);
+    if (FAILED(released))
+        Trace("Disconnected output release failed result=%08lX", static_cast<unsigned long>(released));
     return CBaseVideoRenderer::BreakConnect();
 }
 

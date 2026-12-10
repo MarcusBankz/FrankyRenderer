@@ -21,13 +21,14 @@ class DetachedStatistics
     static constexpr UINT_PTR RefreshTimer = 1;
     bool topmost = false, closing = false, dragging = false, scrolling = false, cancelEdit = false;
     int scale = 100, opacity = 100, scroll = 0, maxScroll = 0, scrollGrab = 0;
+    int restoreScroll = -1;
     DWORD collapsed = 0;
     MenuPalette palette = MenuPaletteFor(0, 0);
     HFONT normal = nullptr, bold = nullptr;
     std::wstring current;
     RECT slider = {}, percent = {}, pin = {}, close = {}, track = {}, thumb = {};
-    std::array<RECT, 3> headers = {};
-    std::array<std::vector<std::wstring>, 3> rows;
+    std::array<RECT, 4> headers = {};
+    std::array<std::vector<std::wstring>, 4> rows;
     int S(int n) const { return std::max(1, MulDiv(n, scale, 100)); }
     int TitleHeight() const { return S(34); }
     static bool Hit(const RECT& r, POINT p) { return PtInRect(&r, p) != FALSE; }
@@ -78,9 +79,9 @@ class DetachedStatistics
             {
                 const auto name = line.substr(1);
                 if (name == L"Display") group = 0;
-                else if (name == L"Performance") group = 2;
-                else group = 1;
-                if (name == L"Video" || name == L"Processing") rows[group].push_back(line);
+                else if (name == L"Video") group = 1;
+                else if (name == L"Processing") group = 2;
+                else if (name == L"Performance") group = 3;
             }
             else if (!line.empty()) rows[group].push_back(std::move(line));
         }
@@ -95,13 +96,13 @@ class DetachedStatistics
         percent = {pin.left - S(52), 0, pin.left - S(8), h};
         slider = {percent.left - S(76), h / 2 - S(8), percent.left - S(8), h / 2 + S(8)};
         int total = S(8);
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < 4; ++k)
             total += S(30) + ((collapsed & (1UL << k)) ? 0 : int(rows[k].size()) * S(24)) + S(8);
         maxScroll = std::max(0, total - std::max(0, int(r.bottom) - h));
         scroll = std::clamp(scroll, 0, maxScroll);
         const int right = w - S(8) - (maxScroll ? S(12) : 0);
         int y = h + S(8) - scroll;
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < 4; ++k)
         {
             headers[k] = {S(8), y, right, y + S(30)};
             y += S(30) + ((collapsed & (1UL << k)) ? 0 : int(rows[k].size()) * S(24)) + S(8);
@@ -156,6 +157,11 @@ class DetachedStatistics
             {
                 current = std::move(text);
                 Parse();
+                if (restoreScroll >= 0 && !current.empty())
+                {
+                    scroll = restoreScroll;
+                    restoreScroll = -1;
+                }
                 changed = true;
             }
             if (scale != nextScale)
@@ -230,8 +236,8 @@ class DetachedStatistics
         const int h = TitleHeight();
         const int saved = SaveDC(dc);
         IntersectClipRect(dc, 0, h, r.right, r.bottom);
-        const wchar_t* names[] = {L"Display", L"Video Processing", L"Performance"};
-        for (int k = 0; k < 3; ++k)
+        const wchar_t* names[] = {L"Display", L"Video", L"Processing", L"Performance"};
+        for (int k = 0; k < 4; ++k)
         {
             RECT head = headers[k], body = head;
             const bool open = !(collapsed & (1UL << k));
@@ -357,6 +363,9 @@ class DetachedStatistics
         switch (message)
         {
         case WM_NCCALCSIZE: return 0;
+        case WM_NCPAINT: return 0;
+        case WM_NCACTIVATE:
+            return DefWindowProcW(window, message, w, -1);
         case WM_NCHITTEST:
         {
             POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -427,11 +436,11 @@ class DetachedStatistics
                 }
             }
             else if (p.y >= self->TitleHeight())
-                for (int k = 0; k < 3; ++k)
+                for (int k = 0; k < 4; ++k)
                     if (Hit(self->headers[k], p))
                     {
                         self->collapsed ^= 1UL << k;
-                        StatisticsWindowPreferences::Write(L"StatisticsCollapsed", self->collapsed);
+                        StatisticsWindowPreferences::Write(L"StatisticsCollapsedV4", self->collapsed);
                         self->Redraw();
                         break;
                     }
@@ -466,6 +475,7 @@ class DetachedStatistics
             KillTimer(window, RefreshTimer);
             self->EndEdit(true);
             self->SaveOpacity();
+            StatisticsWindowPreferences::Write(L"StatisticsScroll", DWORD(self->restoreScroll >= 0 ? self->restoreScroll : self->scroll));
             StatisticsWindowPreferences::SaveBounds(window);
             self->current.clear();
             self->Parse();
@@ -499,9 +509,12 @@ class DetachedStatistics
         if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
         const auto bounds = StatisticsWindowPreferences::LoadBounds(video);
         topmost = StatisticsWindowPreferences::AlwaysOnTop();
-        collapsed = StatisticsWindowPreferences::Read(L"StatisticsCollapsed", 0) & 7;
+        const DWORD oldCollapsed = StatisticsWindowPreferences::Read(L"StatisticsCollapsed", 0) & 7;
+        const DWORD migrated = (oldCollapsed & 1) | ((oldCollapsed & 2) ? 6 : 0) | ((oldCollapsed & 4) << 1);
+        collapsed = StatisticsWindowPreferences::Read(L"StatisticsCollapsedV4", migrated) & 15;
         opacity = int(std::clamp(StatisticsWindowPreferences::Read(L"StatisticsOpacity", 100), 30UL, 100UL));
         scroll = 0;
+        restoreScroll = int(std::min(StatisticsWindowPreferences::Read(L"StatisticsScroll", 0), 100000UL));
         Fonts();
         closing = true;
         const auto window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | (topmost ? WS_EX_TOPMOST : 0),

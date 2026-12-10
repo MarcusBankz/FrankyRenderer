@@ -367,6 +367,8 @@ class Direct2DHostWindow
     // with it on top. Direct2DSettingsHost::Save gives the normal settings.
     PlaceboSettings* m_pSettings = nullptr;
     bool m_standalone = false;
+    bool m_shaderOnly = false;
+    const wchar_t* ShaderPref(const wchar_t* main, const wchar_t* popup) const { return m_shaderOnly ? popup : main; }
     bool m_navigationOpen = false;
     float m_navigationProgress = 0, m_navigationFrom = 0, m_hoverProgress = 1;
     ULONGLONG m_navigationStarted = 0, m_hoverStarted = 0;
@@ -888,10 +890,10 @@ class Direct2DHostWindow
             else if (cmd == 308) m_shaderStages = 0;
             else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
             else if (cmd == 500) { m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
-            StatisticsWindowPreferences::Write(L"MainShaderSort", DWORD(m_shaderSort));
-            StatisticsWindowPreferences::Write(L"MainShaderStatus", DWORD(m_shaderStatus));
-            StatisticsWindowPreferences::Write(L"MainShaderStages", m_shaderStages);
-            StatisticsWindowPreferences::Write(L"MainShaderCategories", m_shaderCategories);
+            StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), DWORD(m_shaderSort));
+            StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), DWORD(m_shaderStatus));
+            StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), m_shaderStages);
+            StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderCategories", L"PopupShaderCategories"), m_shaderCategories);
             m_shaderOffset = 0;
             InvalidateRect(m_hwnd, nullptr, FALSE);
         };
@@ -1296,7 +1298,7 @@ class Direct2DHostWindow
     void SetShaderRows(int rows)
     {
         ShaderListRows = std::clamp(rows, MinShaderListRows(), MaxShaderListRows());
-        StatisticsWindowPreferences::Write(L"MainShaderRows", DWORD(ShaderListRows));
+        StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderRows", L"PopupShaderRows"), DWORD(ShaderListRows));
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(FilteredShaders().size()) - ShaderListRows));
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -1344,8 +1346,8 @@ class Direct2DHostWindow
     // Pages model
     std::vector<D2DPage> m_pages;
 
-    Direct2DHostWindow(HWND hwnd, PlaceboSettings* settings, bool standalone)
-        : m_hwnd(hwnd), m_pSettings(settings), m_standalone(standalone)
+    Direct2DHostWindow(HWND hwnd, PlaceboSettings* settings, bool standalone, bool shaderOnly = false)
+        : m_hwnd(hwnd), m_pSettings(settings), m_standalone(standalone), m_shaderOnly(shaderOnly)
     {
         m_accepted = m_applied = m_saved = m_base = *settings;
         const auto playing = ContentProfiles::PlayingProfile();
@@ -1353,11 +1355,11 @@ class Direct2DHostWindow
         m_editing = EditTarget();
         if (!m_editing.empty())
             LoadEditTarget();
-        ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(L"MainShaderRows", 15), 1UL, 128UL));
-        m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(L"MainShaderSort", 0)));
-        m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(L"MainShaderStatus", 0)));
-        m_shaderStages = StatisticsWindowPreferences::Read(L"MainShaderStages", 0) & 255;
-        m_shaderCategories = StatisticsWindowPreferences::Read(L"MainShaderCategories", 0) & ((1UL << std::size(CategoryFilters)) - 1);
+        ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderRows", L"PopupShaderRows"), 15), 1UL, 128UL));
+        m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), 0)));
+        m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), 0)));
+        m_shaderStages = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), 0) & 255;
+        m_shaderCategories = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderCategories", L"PopupShaderCategories"), 0) & ((1UL << std::size(CategoryFilters)) - 1);
         InitPages();
         RestorePosition();
         InitD2D();
@@ -1595,6 +1597,12 @@ static std::vector<std::wstring> CardTabs(const D2DPage& page)
 
 void Direct2DHostWindow::RestorePosition()
 {
+    if (m_shaderOnly)
+    {
+        m_scrollY = float(StatisticsWindowPreferences::Read(L"PopupShaderScroll",0));
+        m_shaderOffset = int(StatisticsWindowPreferences::Read(L"PopupShaderOffset",0));
+        return;
+    }
     if (!g_menuRememberPage)
         return;
     const auto at = LoadMenuPosition();
@@ -1613,6 +1621,12 @@ void Direct2DHostWindow::RestorePosition()
 
 void Direct2DHostWindow::SavePosition() const
 {
+    if (m_shaderOnly)
+    {
+        StatisticsWindowPreferences::Write(L"PopupShaderScroll", DWORD(std::max(0.f,m_scrollY)));
+        StatisticsWindowPreferences::Write(L"PopupShaderOffset", DWORD(std::max(0,m_shaderOffset)));
+        return;
+    }
     if (!g_menuRememberPage || m_activePage < 0 || m_activePage >= int(m_pages.size()))
         return;
     MenuPosition at;
@@ -1629,6 +1643,11 @@ void Direct2DHostWindow::InitPages()
     StopNumberRepeat();
     ++m_generation;
     m_pages = PreviewPages(*m_pSettings);
+    if (m_shaderOnly)
+    {
+        std::erase_if(m_pages, [](const D2DPage& page) { return page.name != L"Shaders"; });
+        m_activePage = m_activeCard = 0;
+    }
     TranslatePages(m_pages);
     CountUnsaved();
 }
@@ -1860,7 +1879,7 @@ void Direct2DHostWindow::Render()
     m_pRenderTarget->BeginDraw();
     m_pRenderTarget->Clear(D2D1::ColorF(CurrentMenuPalette().app));
 
-    const float sidebarW = 60.f;
+    const float sidebarW = m_shaderOnly ? 0.f : 60.f;
 
     // Draw the expanded navigation after the settings so it overlays the content.
     auto drawNavigation = [&]()
@@ -3324,6 +3343,8 @@ void Direct2DHostWindow::Render()
                               6),
             m_brushAccentHover.Get(),
             2.f);
+    if (!m_shaderOnly)
+    {
     // Compact icon rail; its width never changes when navigation opens.
     m_pRenderTarget->FillRectangle(D2D1::RectF(0, 0, 60, size.height), m_brushBgSidebar.Get());
     for (int line = 0; line < 3; ++line)
@@ -3354,6 +3375,7 @@ void Direct2DHostWindow::Render()
             D2D1::Matrix3x2F::Translation(-(1.f - m_navigationProgress) * SettingsLayout::SidebarWidth, 0));
         drawNavigation();
         m_pRenderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
     }
     DrawInteractionFeedback();
     DrawDeleteDialog(size);
@@ -4491,7 +4513,7 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
     }
     if (m_navigationProgress > 0.f && m_navigationProgress < 1.f)
         return;
-    if (!m_navigationOpen && x < 60)
+    if (!m_shaderOnly && !m_navigationOpen && x < 60)
     {
         if (y >= 62 && y < 62 + float(m_pages.size()) * 36)
         {
@@ -4873,7 +4895,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
                 y <= hit.rect.bottom)
                 hovered = hit.pageIndex;
     }
-    else if (!m_navigationOpen && x >= 9 && x <= 51 && y >= 62)
+    else if (!m_shaderOnly && !m_navigationOpen && x >= 9 && x <= 51 && y >= 62)
     {
         const int index = int((y - 62) / 36);
         if (index < int(m_pages.size()) && y < 62 + index * 36 + 32)
@@ -5513,7 +5535,8 @@ HWND Direct2DSettingsHost::Create(HWND parent,
                                   bool standalone,
                                   std::function<HRESULT(const PlaceboSettings&)> preview,
                                   bool displayProfiles,
-                                  IShaderComparison* comparison)
+                                  IShaderComparison* comparison,
+                                  bool shaderOnly)
 {
     LoadMenuAppearance();
     LoadMenuLanguage();
@@ -5534,7 +5557,7 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     int w = bounds.right - bounds.left;
     int h = bounds.bottom - bounds.top;
 
-    Direct2DHostWindow* pHost = new Direct2DHostWindow(nullptr, settings, standalone);
+    Direct2DHostWindow* pHost = new Direct2DHostWindow(nullptr, settings, standalone, shaderOnly);
 
     pHost->m_preview = std::move(preview);
     pHost->m_comparison = comparison;

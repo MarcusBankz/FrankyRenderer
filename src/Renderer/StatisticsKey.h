@@ -61,8 +61,9 @@ inline bool Handle(MSG& message, bool control, bool alt, bool shift, HWND foregr
     const int action = ActionFor(message.message, message.wParam, control, alt, shift);
     if (action < 0)
         return false;
-    if (!(message.lParam & (1LL << 30)))
-        PostMessageW(target, ActionMessage, WPARAM(action), 0);
+    if (!(message.lParam & (1LL << 30)) &&
+        !PostMessageW(target, ActionMessage, WPARAM(action), 0))
+        return false;
     message.message = WM_NULL;
     message.wParam = message.lParam = 0;
     return true;

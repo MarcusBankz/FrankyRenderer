@@ -741,7 +741,11 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
         return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
     }
     if (parent == m_hwndOwner)
+    {
+        if (parent && m_pPin->IsConnected())
+            StatisticsKey::Attach(GetWindowHWND());
         return S_OK;
+    }
     owner->backend.HoldForResize(false);
     const HWND video = GetWindowHWND();
     const bool visible = IsWindowVisible(video);
@@ -3272,8 +3276,13 @@ STDMETHODIMP Renderer::Run(REFERENCE_TIME start)
         windowState = State_Running;
     if (TraceEnabled())
         Trace("Filters in graph: %ls", GraphFilters().c_str());
-    if (SUCCEEDED(hr) && window && window->WindowExists() && window->IsAutoShowEnabled())
-        window->DoShowWindow(SW_SHOWNOACTIVATE);
+    if (SUCCEEDED(hr) && window && window->WindowExists())
+    {
+        if (m_pInputPin && m_pInputPin->IsConnected())
+            StatisticsKey::Attach(window->GetWindowHWND());
+        if (window->IsAutoShowEnabled())
+            window->DoShowWindow(SW_SHOWNOACTIVATE);
+    }
     // Playback started while the display still resynchronises after a mode
     // change made while paused: hold it for the rest of the configured time.
     const auto now = GetTickCount64(), until = modeHoldUntil.exchange(0);
@@ -3304,8 +3313,13 @@ STDMETHODIMP Renderer::Pause()
     Trace("Renderer base pause returned result=%08lX", static_cast<unsigned long>(hr));
     if (SUCCEEDED(hr))
         windowState = State_Paused;
-    if (SUCCEEDED(hr) && window && window->WindowExists() && window->IsAutoShowEnabled())
-        window->DoShowWindow(SW_SHOWNOACTIVATE);
+    if (SUCCEEDED(hr) && window && window->WindowExists())
+    {
+        if (m_pInputPin && m_pInputPin->IsConnected())
+            StatisticsKey::Attach(window->GetWindowHWND());
+        if (window->IsAutoShowEnabled())
+            window->DoShowWindow(SW_SHOWNOACTIVATE);
+    }
     RequestModeCheck();
     return hr;
 }

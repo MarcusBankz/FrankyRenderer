@@ -291,9 +291,9 @@ inline constexpr const char* ShaderStageNames[] = {"RGB",
 inline constexpr int ShaderStageUnknown = 99;
 
 // The earliest stage a shader hooks, from its //!HOOK lines.
-inline int ShaderStageOfSource(std::string_view source)
+inline uint32_t ShaderStageMaskOfSource(std::string_view source)
 {
-    int stage = ShaderStageUnknown;
+    uint32_t mask = 0;
     for (size_t at = 0; at < source.size();)
     {
         size_t end = source.find('\n', at);
@@ -314,9 +314,17 @@ inline int ShaderStageOfSource(std::string_view source)
             name = "MAIN";
         for (int i = 0; i < int(std::size(ShaderStageNames)); i++)
             if (name == ShaderStageNames[i])
-                stage = std::min(stage, i);
+                mask |= 1u << i;
     }
-    return stage;
+    return mask;
+}
+
+inline int ShaderStageOfSource(std::string_view source)
+{
+    const auto mask = ShaderStageMaskOfSource(source);
+    for (int i=0;i<int(std::size(ShaderStageNames));++i)
+        if(mask & (1u<<i)) return i;
+    return ShaderStageUnknown;
 }
 
 // Whether a pass resizes the picture to the output or enlarges it by a

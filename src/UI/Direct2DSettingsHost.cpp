@@ -751,13 +751,13 @@ class Direct2DHostWindow
         if (id < 0 || !ShaderListed(id)) return;
         POINT p = {}; GetCursorPos(&p);
         if (WindowFromPoint(p) != m_hwnd) return;
-        m_shaderTooltipText = ShaderDisplayName(id) + L"\\n" + ShaderDescription(id) + L"\\nCategory: ";
+        m_shaderTooltipText = ShaderDisplayName(id) + L"\n" + ShaderDescription(id) + L"\nCategory: ";
         const DWORD mask = CategoryMask(id);
         for (int i=0;i<int(std::size(CategoryFilters));++i) if(mask & (1UL<<i)) { m_shaderTooltipText += CategoryFilters[i]; m_shaderTooltipText += L"; "; }
-        m_shaderTooltipText += L"\\nStage: "; m_shaderTooltipText += StageFilters[StageFilter(id)];
+        m_shaderTooltipText += L"\nStages: "; m_shaderTooltipText += StageText(id);
         const auto& note=Note(id);
-        if(!note.notes.empty()) m_shaderTooltipText += L"\\nNotes: " + note.notes;
-        if(!note.url.empty()) m_shaderTooltipText += L"\\nReference: " + note.url;
+        if(!note.notes.empty()) m_shaderTooltipText += L"\nNotes: " + note.notes;
+        if(!note.url.empty()) m_shaderTooltipText += L"\nReference: " + note.url;
         m_shaderTooltip = CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr, WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX, CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,m_hwnd,nullptr,nullptr,nullptr);
         if(!m_shaderTooltip) return;
         TOOLINFOW ti = {sizeof(ti)}; ti.uFlags = TTF_TRACK|TTF_ABSOLUTE; ti.hwnd=m_hwnd; ti.uId=1; ti.lpszText=m_shaderTooltipText.data();
@@ -770,6 +770,24 @@ class Direct2DHostWindow
     DWORD m_shaderStages = 0, m_shaderCategories = 0;
     static constexpr const wchar_t* StageFilters[] = {L"Input", L"Luma", L"Chroma", L"Image", L"Before Scaling", L"After Scaling", L"Output", L"Unknown"};
     static constexpr const wchar_t* CategoryFilters[] = {L"Sharpening", L"Edge Cleanup", L"Chroma", L"Denoising", L"Debanding", L"Detail / Contrast", L"Image Upscaling", L"Anime Upscaling", L"Image Downscaling", L"Uncategorized", L"Chroma Upscaling", L"Dehaloing", L"Anti-Ringing", L"Anti-Aliasing", L"Deblocking", L"Detail Enhancement", L"Contrast Enhancement", L"Color Correction", L"Artifact Removal", L"Film Grain", L"Blur / Smoothing", L"Special Effects"};
+    static DWORD StageMask(int id)
+    {
+        const auto hooks = ShaderTraits(id).stageMask;
+        DWORD groups = 0;
+        for (int h=0; h<int(std::size(ShaderStageNames)); ++h)
+            if (hooks & (1u<<h))
+                for (int i=0; i<7; ++i)
+                    if (std::wstring_view(ShaderStageLabel(h)) == StageFilters[i]) groups |= 1UL<<i;
+        return groups ? groups : 1UL<<7;
+    }
+    static std::wstring StageText(int id)
+    {
+        const auto mask=StageMask(id);
+        std::wstring text;
+        for(int i=0;i<8;++i)
+            if(mask & (1UL<<i)) { if(!text.empty()) text+=L", "; text+=StageFilters[i]; }
+        return text;
+    }
     static int StageFilter(int id)
     {
         const std::wstring_view label = ShaderStageLabel(ShaderStage(id));
@@ -1004,7 +1022,7 @@ class Direct2DHostWindow
             if (name.find(q) == name.npos) return true;
             const bool enabled = m_pSettings->userShaders.shaders[id].enabled != 0;
             if (m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
-            if (m_shaderStages && !(m_shaderStages & (1UL << StageFilter(id)))) return true;
+            if (m_shaderStages && !(m_shaderStages & StageMask(id))) return true;
             return m_shaderCategories && !(m_shaderCategories & CategoryMask(id));
         });
         if (m_shaderSort == 1) std::reverse(ids.begin(), ids.end());
@@ -2178,7 +2196,7 @@ void Direct2DHostWindow::Render()
             // Small switch: enables the shader without selecting it.
             const auto track = D2D1::RectF(r.right - 46, r.top + 7, r.right - 14, r.top + 25);
             // Stage information is useful even for disabled shaders.
-                if (const auto stage = std::wstring(ShaderStageLabel(ShaderStage(id))); !stage.empty())
+                if (const auto stage = StageText(id); !stage.empty())
                 {
                     const auto translated = Tr(stage.c_str());
                     m_pRenderTarget->DrawText(translated.c_str(),

@@ -2370,8 +2370,22 @@ void Direct2DHostWindow::Render()
     const float halfCategory = std::max(0.f, std::min(
         (stageLeft - 8.f - categoryCenter),
         (categoryCenter - shaderAnchor) * .62f));
-    const float categoryLeft = categoryCenter - halfCategory;
-    const float categoryRight = categoryCenter + halfCategory;
+    // Measure every listed name so scrolling or filtering cannot shift columns.
+    // Reserve the name first, retaining only a minimal ellipsis slot for Category
+    // when the available width cannot accommodate both full texts.
+    float nameWidth = 0.f;
+    if (!isSearching && activeName == L"Shaders")
+        for (int id : ShaderListOrder())
+        {
+            const auto name = ShaderDisplayName(id);
+            nameWidth = std::max(nameWidth, TextWidth(name,m_fmtNav.Get(),4096.f,float(name.size())*8.f,true));
+        }
+    const float categoryLimit = stageLeft - 8.f;
+    const float ellipsisWidth = std::max(16.f, TextWidth(L"…",m_fmtValue.Get(),200.f,16.f,true)+4.f);
+    const float categoryLeft = std::min(categoryLimit-ellipsisWidth,
+        std::max(categoryCenter-halfCategory,shaderAnchor+std::ceil(nameWidth)+12.f));
+    const float categoryRight = std::min(categoryLimit,
+        std::max(categoryLeft+ellipsisWidth,2.f*categoryCenter-categoryLeft));
     if (!isSearching && activeName == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
@@ -2472,11 +2486,14 @@ void Direct2DHostWindow::Render()
             label.left += 12;
             label.top += 7;
             label.right = std::max(label.left, categoryLeft - 8.f);
+            const auto oldWrap = m_fmtNav->GetWordWrapping();
+            m_fmtNav->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             m_pRenderTarget->DrawText(text.c_str(),
                                       UINT32(text.size()),
                                       m_fmtNav.Get(),
                                       label,
                                       on ? m_brushTextMain.Get() : m_brushTextMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            m_fmtNav->SetWordWrapping(oldWrap);
             const auto category = CategoryText(id);
             ComPtr<IDWriteTextLayout> categoryLayout;
             if (categoryRight > categoryLeft && SUCCEEDED(m_pDWriteFactory->CreateTextLayout(

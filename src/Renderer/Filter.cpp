@@ -789,7 +789,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
     if (detached && !statisticsWindow.IsOpen())
     {
         const bool opened = statisticsWindow.Open(hwnd,
-            [this](std::wstring& text) { return owner->backend.TryStatisticsSnapshot(text); },
+            [this](std::wstring& text, int& scale) { return owner->backend.TryStatisticsSnapshot(text, scale); },
             [this] {
                 owner->backend.ShowStatistics(false);
                 owner->backend.SetStatisticsDetached(false);

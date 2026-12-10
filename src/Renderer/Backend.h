@@ -198,7 +198,7 @@ class PlaceboBackend
     int CacheObjects() const;
     void ShowStatistics(bool enabled);
     void SetStatisticsDetached(bool detached);
-    bool TryStatisticsSnapshot(std::wstring& text) const;
+    bool TryStatisticsSnapshot(std::wstring& text, int& scale) const;
     // The decoder marks the video as interlaced, whether or not it is deinterlaced.
     void SetSourceInterlaced(bool interlaced);
     // Ctrl+J: pictures waiting in the CPU Queue and, with Smooth Motion, the

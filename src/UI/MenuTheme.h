@@ -138,7 +138,7 @@ inline COLORREF MenuColorRef(UINT32 c)
     return RGB((c >> 16) & 255, (c >> 8) & 255, c & 255);
 }
 
-inline MenuPalette CurrentMenuPalette()
+inline MenuPalette MenuPaletteFor(int theme, int accent)
 {
     static constexpr MenuPalette themes[] = {
         // app, sidebar, card, header, border, input, text, muted, dim, toggleOff, glassTop, glassMid
@@ -211,8 +211,8 @@ inline MenuPalette CurrentMenuPalette()
          0,
          true}};
     static constexpr UINT32 accents[] = {0xB59AFF, 0x6CB4FF, 0x4FD1C5, 0x7BD88F, 0xFFAB5C, 0xFF8FC7};
-    auto p = themes[std::clamp(g_menuTheme, 0, int(std::size(themes)) - 1)];
-    const UINT32 base = g_menuAccent < int(std::size(accents)) ? accents[std::max(0, g_menuAccent)] : WindowsAccent();
+    auto p = themes[std::clamp(theme, 0, int(std::size(themes)) - 1)];
+    const UINT32 base = accent < int(std::size(accents)) ? accents[std::max(0, accent)] : WindowsAccent();
     if (p.light)
     {
         // On white the pastel accents need more depth to stay readable.
@@ -225,13 +225,18 @@ inline MenuPalette CurrentMenuPalette()
         return p;
     }
     // Lift dark system accents so text and outlines on them stay readable.
-    p.accent = g_menuAccent < int(std::size(accents)) ? base : MixColor(base, 0xFFFFFF, .25f);
+    p.accent = accent < int(std::size(accents)) ? base : MixColor(base, 0xFFFFFF, .25f);
     p.accentHover = MixColor(p.accent, 0xFFFFFF, .5f);
     p.activeBg = MixColor(p.card, p.accent, .28f);
     p.toggleOn = MixColor(p.accent, 0x000000, .2f);
     p.sliderThumb = MixColor(p.accent, 0xFFFFFF, .8f);
     p.glassBottom = MixColor(p.sidebar, p.accent, .35f);
     return p;
+}
+
+inline MenuPalette CurrentMenuPalette()
+{
+    return MenuPaletteFor(g_menuTheme, g_menuAccent);
 }
 
 // Title bar of the window that hosts the menu.

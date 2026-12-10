@@ -4566,12 +4566,13 @@ void PlaceboBackend::SetStatisticsDetached(bool detached)
     state->statisticsDetached = detached;
 }
 
-bool PlaceboBackend::TryStatisticsSnapshot(std::wstring& text) const
+bool PlaceboBackend::TryStatisticsSnapshot(std::wstring& text, int& scale) const
 {
     std::unique_lock guard(state->lock, std::try_to_lock);
     if (!guard.owns_lock())
         return false;
     text = state->statisticsText;
+    scale = std::clamp(state->settings.statisticsTextScale, 50, 100);
     return true;
 }
 

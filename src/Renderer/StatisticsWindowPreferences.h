@@ -34,8 +34,8 @@ inline RECT LoadBounds(HWND video)
         work = monitor.rcWork;
     else
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int width = int(std::clamp(Read(L"StatisticsWidth", 760), 320UL, 4000UL));
-    const int height = int(std::clamp(Read(L"StatisticsHeight", 900), 240UL, 4000UL));
+    const int width = int(std::clamp(Read(L"StatisticsWidth", 760), 160UL, 4000UL));
+    const int height = int(std::clamp(Read(L"StatisticsHeight", 900), 80UL, 4000UL));
     const LONG left = static_cast<LONG>(Read(L"StatisticsX", DWORD(work.left + 24)));
     const LONG top = static_cast<LONG>(Read(L"StatisticsY", DWORD(work.top + 24)));
     RECT bounds = {left, top, left + width, top + height};

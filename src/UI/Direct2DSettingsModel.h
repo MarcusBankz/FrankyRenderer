@@ -350,9 +350,9 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
                                               L"Statistics Text Size (%)",
                                               &s.statisticsTextScale,
                                               50,
-                                              200,
-                                              10,
-                                              L"Size of the Ctrl+J statistics. 100 is the automatic size."));
+                                              100,
+                                              5,
+                                              L"Size of the Ctrl+J statistics and the separate statistics interface."));
         D2DControl statsMode;
         statsMode.name = L"Statistics Display Mode";
         statsMode.desc = L"Choose where Ctrl+J displays the live rendering statistics.";

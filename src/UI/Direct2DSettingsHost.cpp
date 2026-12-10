@@ -727,7 +727,7 @@ class Direct2DHostWindow
     int m_shaderSort = 0, m_shaderStatus = 0;
     DWORD m_shaderStages = 0, m_shaderCategories = 0;
     static constexpr const wchar_t* StageFilters[] = {L"Input", L"Luma", L"Chroma", L"Image", L"Before Scaling", L"After Scaling", L"Output", L"Unknown"};
-    static constexpr const wchar_t* CategoryFilters[] = {L"Sharpening", L"Edge Cleanup", L"Chroma", L"Denoising", L"Debanding", L"Detail / Contrast", L"Image Upscaling", L"Anime Upscaling", L"Image Downscaling", L"Uncategorized"};
+    static constexpr const wchar_t* CategoryFilters[] = {L"Sharpening", L"Edge Cleanup", L"Chroma", L"Denoising", L"Debanding", L"Detail / Contrast", L"Image Upscaling", L"Anime Upscaling", L"Image Downscaling", L"Uncategorized", L"Chroma Upscaling", L"Dehaloing", L"Anti-Ringing", L"Anti-Aliasing", L"Deblocking", L"Detail Enhancement", L"Contrast Enhancement", L"Color Correction", L"Artifact Removal", L"Film Grain", L"Blur / Smoothing", L"Special Effects"};
     static int StageFilter(int id)
     {
         const std::wstring_view label = ShaderStageLabel(ShaderStage(id));
@@ -737,7 +737,7 @@ class Direct2DHostWindow
     static int CategoryFilter(int id)
     {
         const std::wstring_view label = ShaderCatalog[id].category;
-        for (int i = 0; i < 9; ++i) if (label == CategoryFilters[i]) return i;
+        for (int i = 0; i < int(std::size(CategoryFilters)); ++i) if (label == CategoryFilters[i]) return i;
         return 9;
     }
     void ShaderFilterMenu(const D2D1_RECT_F& rect)
@@ -752,8 +752,8 @@ class Direct2DHostWindow
         const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)"};
         const wchar_t* statuses[] = {L"All", L"Enabled", L"Disabled"};
         for (int i = 0; i < 6; ++i) AppendMenuW(sort, MF_STRING | (m_shaderSort == i ? MF_CHECKED : 0), 100 + i, sorts[i]);
-        AppendMenuW(category, MF_STRING | (!m_shaderCategories ? MF_CHECKED : 0), 210, L"All categories");
-        for (int i = 0; i < 10; ++i) AppendMenuW(category, MF_STRING | (m_shaderCategories & (1UL << i) ? MF_CHECKED : 0), 200 + i, CategoryFilters[i]);
+        AppendMenuW(category, MF_STRING | (!m_shaderCategories ? MF_CHECKED : 0), 250, L"All categories");
+        for (int i = 0; i < int(std::size(CategoryFilters)); ++i) AppendMenuW(category, MF_STRING | (m_shaderCategories & (1UL << i) ? MF_CHECKED : 0), 200 + i, CategoryFilters[i]);
         AppendMenuW(stage, MF_STRING | (!m_shaderStages ? MF_CHECKED : 0), 308, L"All stages");
         for (int i = 0; i < 8; ++i) AppendMenuW(stage, MF_STRING | (m_shaderStages & (1UL << i) ? MF_CHECKED : 0), 300 + i, StageFilters[i]);
         for (int i = 0; i < 3; ++i) AppendMenuW(status, MF_STRING | (m_shaderStatus == i ? MF_CHECKED : 0), 400 + i, statuses[i]);
@@ -769,8 +769,8 @@ class Direct2DHostWindow
         DestroyMenu(menu);
         if (!cmd) return;
         if (cmd >= 100 && cmd < 106) m_shaderSort = int(cmd - 100);
-        else if (cmd >= 200 && cmd < 210) m_shaderCategories ^= 1UL << (cmd - 200);
-        else if (cmd == 210) m_shaderCategories = 0;
+        else if (cmd >= 200 && cmd < 200 + std::size(CategoryFilters)) m_shaderCategories ^= 1UL << (cmd - 200);
+        else if (cmd == 250) m_shaderCategories = 0;
         else if (cmd >= 300 && cmd < 308) m_shaderStages ^= 1UL << (cmd - 300);
         else if (cmd == 308) m_shaderStages = 0;
         else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
@@ -890,7 +890,7 @@ class Direct2DHostWindow
         m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(L"MainShaderSort", 0)));
         m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(L"MainShaderStatus", 0)));
         m_shaderStages = StatisticsWindowPreferences::Read(L"MainShaderStages", 0) & 255;
-        m_shaderCategories = StatisticsWindowPreferences::Read(L"MainShaderCategories", 0) & 1023;
+        m_shaderCategories = StatisticsWindowPreferences::Read(L"MainShaderCategories", 0) & ((1UL << std::size(CategoryFilters)) - 1);
         InitPages();
         RestorePosition();
         InitD2D();

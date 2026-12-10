@@ -25,7 +25,7 @@ namespace CustomShaders
 struct Slot
 {
     std::string file, parameterNames[ShaderParameterLimit];
-    std::wstring label;
+    std::wstring label, description, category;
     std::vector<std::wstring> parts;
     std::vector<std::wstring> choices[ShaderParameterLimit];
     ShaderParameterInfo parameters[ShaderParameterLimit] = {};
@@ -112,6 +112,21 @@ inline void ReadHeaders(const std::string& text, Slot& slot)
     std::istringstream input(text);
     for (std::string line; std::getline(input, line);)
         lines.push_back(Trim(line));
+    // Only pass descriptions, not parameter descriptions. Do not invent a purpose.
+    bool parameter = false;
+    for (const auto& line : lines)
+    {
+        if (Directive(line, "//!PARAM")) parameter = true;
+        if (Directive(line, "//!HOOK")) parameter = false;
+        std::string desc;
+        if (!parameter && Directive(line, "//!DESC", &desc) && !desc.empty())
+        {
+            auto wide = Wide(desc);
+            if (slot.description.empty()) slot.description = L"Pass: " + wide;
+            else if (slot.description.size() < 220 && slot.description.find(wide) == std::wstring::npos)
+                slot.description += L"; " + wide;
+        }
+    }
     for (size_t i = 0; i < lines.size(); ++i)
     {
         slot.usable |= Directive(lines[i], "//!HOOK");
@@ -238,7 +253,7 @@ inline std::string Signature(const Table& table)
     std::ostringstream out;
     for (const auto& slot : table.slots)
     {
-        out << slot.parts.size() << '|' << slot.file << '|' << slot.usable << '|' << slot.count;
+        out << slot.parts.size() << '|' << slot.file << '|' << slot.usable << '|' << slot.count << '|' << Utf8(slot.description) << '|' << Utf8(slot.category);
         for (int i = 0; i < slot.count; ++i)
             out << '|' << slot.parameterNames[i] << ',' << slot.parameters[i].initial << ','
                 << slot.parameters[i].minimum << ',' << slot.parameters[i].maximum << ',' << slot.parameters[i].integer
@@ -431,8 +446,9 @@ inline void Refresh()
             info = EmptyShaderSlot;
             info.file = slot.file.c_str();
             info.label = slot.label.c_str();
-            info.category = L"Custom";
-            info.help = L"From the shaders\\Custom folder beside the renderer.";
+            slot.category = L"Uncategorized";
+            info.category = slot.category.c_str();
+            info.help = slot.description.empty() ? L"No shader description available." : slot.description.c_str();
             info.count = slot.count;
             std::copy(std::begin(slot.parameters), std::end(slot.parameters), info.parameters);
             info.parts = &slot.parts;

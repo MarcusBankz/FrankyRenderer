@@ -221,7 +221,16 @@ PlaceboSettings LoadSettings(const std::wstring& display)
     {
         DWORD t = 0, n = sizeof(UserShaderSettings);
         UserShaderSettings saved;
-        const auto result = key.Query(L"UserShadersV4", &t, reinterpret_cast<BYTE*>(&saved), &n);
+        const auto result = key.Query(L"UserShadersV5", &t, reinterpret_cast<BYTE*>(&saved), &n);
+        struct V4Shaders
+        {
+            ShaderConfig shaders[55];
+            int order[55];
+        } v4;
+        DWORD v4Size = sizeof(v4);
+        const auto resultV4 = result == ERROR_FILE_NOT_FOUND
+                                  ? key.Query(L"UserShadersV4", &t, reinterpret_cast<BYTE*>(&v4), &v4Size)
+                                  : result;
 
         // V3 held the built-in shaders only; custom slots start disabled.
         struct V3Shaders
@@ -231,7 +240,7 @@ PlaceboSettings LoadSettings(const std::wstring& display)
         } v3;
 
         DWORD v3Size = sizeof(v3);
-        const auto resultV3 = result == ERROR_FILE_NOT_FOUND
+        const auto resultV3 = result == ERROR_FILE_NOT_FOUND && resultV4 == ERROR_FILE_NOT_FOUND
                                   ? key.Query(L"UserShadersV3", &t, reinterpret_cast<BYTE*>(&v3), &v3Size)
                                   : result;
 
@@ -245,6 +254,15 @@ PlaceboSettings LoadSettings(const std::wstring& display)
         DWORD v2Size = sizeof(v2);
         if (result == ERROR_SUCCESS && t == REG_BINARY && n == sizeof(saved) && ValidUserShaders(saved))
             settings.userShaders = saved;
+        else if (result == ERROR_FILE_NOT_FOUND && resultV4 == ERROR_SUCCESS && t == REG_BINARY && v4Size == sizeof(v4))
+        {
+            UserShaderSettings migrated;
+            std::copy(std::begin(v4.shaders), std::end(v4.shaders), migrated.shaders);
+            std::copy(std::begin(v4.order), std::end(v4.order), migrated.order);
+            CompleteShaderOrder(migrated.order, 55);
+            if (ValidUserShaders(migrated))
+                settings.userShaders = migrated;
+        }
         else if (result == ERROR_FILE_NOT_FOUND && resultV3 == ERROR_SUCCESS)
         {
             UserShaderSettings migrated;
@@ -801,7 +819,7 @@ static HRESULT WriteSettings(const PlaceboSettings& s)
             result = key.Set(name, type, data, bytes);
     };
     save(L"HdrTonalV1", REG_BINARY, &s.tonal, sizeof(s.tonal));
-    save(L"UserShadersV4", REG_BINARY, &s.userShaders, sizeof(s.userShaders));
+    save(L"UserShadersV5", REG_BINARY, &s.userShaders, sizeof(s.userShaders));
     save(L"BlackBarsV1", REG_BINARY, &s.blackBars, sizeof(s.blackBars));
     save(L"ImagePosition", REG_DWORD, &s.imagePosition, 4);
     save(L"RendererExtrasV1", REG_BINARY, &s.extras, sizeof(s.extras));

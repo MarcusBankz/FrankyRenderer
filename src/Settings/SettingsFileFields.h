@@ -190,7 +190,7 @@ template <class T> SettingsStore::Codec Simple(const wchar_t* name, const char* 
 // parameters differ from the defaults, numbered like the catalog.
 inline SettingsStore::Codec Shaders()
 {
-    auto codec = Base(L"UserShadersV4", "Shaders", sizeof(UserShaderSettings), false);
+    auto codec = Base(L"UserShadersV5", "Shaders", sizeof(UserShaderSettings), false);
     codec.expand = [](const std::vector<BYTE>& data, Fields& fields)
     {
         UserShaderSettings value;
@@ -234,8 +234,11 @@ inline SettingsStore::Codec Shaders()
                 ++count;
                 at = end + 1;
             }
-            if (valid && count == ShaderCount && at > text.size())
-                std::copy(std::begin(parsed), std::end(parsed), value.order);
+            if (valid && count > 0 && at > text.size())
+            {
+                std::copy(parsed, parsed + count, value.order);
+                CompleteShaderOrder(value.order, count);
+            }
         }
         for (int i = 0; i < ShaderCount; ++i)
         {

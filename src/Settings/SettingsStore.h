@@ -422,9 +422,10 @@ inline const Codec* CodecFor(const std::wstring& path, const std::wstring& name,
 // Earlier layouts of a value that a newer one in the same key replaces.
 inline bool Replaced(const Node& node, const std::wstring& name)
 {
-    for (const wchar_t* old : {L"UserShadersV1", L"UserShadersV2", L"UserShadersV3"})
+    for (const wchar_t* old : {L"UserShadersV1", L"UserShadersV2", L"UserShadersV3", L"UserShadersV4"})
         if (!_wcsicmp(name.c_str(), old))
-            return node.values.count(L"UserShadersV4") != 0;
+            return node.values.count(L"UserShadersV5") != 0 ||
+                   (_wcsicmp(name.c_str(), L"UserShadersV4") && node.values.count(L"UserShadersV4") != 0);
     return false;
 }
 

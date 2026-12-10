@@ -22,7 +22,7 @@ inline bool IsSsimDownscaler(const char* file)
 // A shader parameter with this name follows the global anti-ringing strength.
 inline constexpr const char* GlobalAntiringParameter = "ANTIRING";
 
-inline constexpr int ShaderBuiltinCount = 23, ShaderCustomCount = 32,
+inline constexpr int ShaderBuiltinCount = 23, ShaderCustomCount = 105,
                      ShaderCount = ShaderBuiltinCount + ShaderCustomCount, ShaderParameterLimit = 12;
 
 struct ShaderParameterInfo
@@ -431,7 +431,8 @@ struct UserShaderSettings
     ShaderConfig shaders[ShaderCount];
     int order[ShaderCount] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 21, 22, 16,
                               17, 18, 19, 20, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
-                              38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54};
+                              38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+                              55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127};
 };
 
 // The menu numbers chain positions, so shaders with a file come first.
@@ -449,11 +450,11 @@ inline constexpr int ShaderRavuR2 = 15, ShaderAddedFirst = 21;
 inline void CompleteShaderOrder(int (&order)[ShaderCount], int savedCount = ShaderCount)
 {
     int kept[ShaderCount] = {}, count = 0;
-    uint64_t seen = 0;
+    uint64_t seen[2] = {};
     for (int i = 0; i < savedCount; i++)
-        if (order[i] >= 0 && order[i] < ShaderCount && !(seen & (1ull << order[i])))
+        if (order[i] >= 0 && order[i] < ShaderCount && !(seen[order[i] / 64] & (1ull << (order[i] % 64))))
         {
-            seen |= 1ull << order[i];
+            seen[order[i] / 64] |= 1ull << (order[i] % 64);
             kept[count++] = order[i];
         }
     if (count == ShaderCount)
@@ -469,24 +470,24 @@ inline void CompleteShaderOrder(int (&order)[ShaderCount], int savedCount = Shad
     for (int i = 0; i < at; i++)
         merged[n++] = kept[i];
     for (int id = ShaderAddedFirst; id < ShaderBuiltinCount; id++)
-        if (!(seen & (1ull << id)))
-            merged[n++] = id, seen |= 1ull << id;
+        if (!(seen[id / 64] & (1ull << (id % 64))))
+            merged[n++] = id, seen[id / 64] |= 1ull << (id % 64);
     for (int i = at; i < count; i++)
         merged[n++] = kept[i];
     for (int id = 0; id < ShaderCount; id++)
-        if (!(seen & (1ull << id)))
+        if (!(seen[id / 64] & (1ull << (id % 64))))
             merged[n++] = id;
     std::copy(merged, merged + ShaderCount, order);
 }
 
 inline bool ValidUserShaders(const UserShaderSettings& s)
 {
-    uint64_t seen = 0;
+    uint64_t seen[2] = {};
     for (int id : s.order)
     {
-        if (id < 0 || id >= ShaderCount || (seen & (1ull << id)))
+        if (id < 0 || id >= ShaderCount || (seen[id / 64] & (1ull << (id % 64))))
             return false;
-        seen |= 1ull << id;
+        seen[id / 64] |= 1ull << (id % 64);
     }
     for (int i = 0; i < ShaderCount; i++)
     {

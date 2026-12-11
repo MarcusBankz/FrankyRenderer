@@ -2760,20 +2760,17 @@ void Direct2DHostWindow::Render()
             else
                 currentY += m_shaderOnly ? 0.f : 42.f; // popup rows share the action strip
 
-            if (page.name == L"Shaders")
-                for (auto& shaderCard : m_pages[size_t(m_activePage)].cards)
-                    for (auto& control : shaderCard.controls)
-                        if (control.refreshChoices)
-                            control.choices = control.refreshChoices();
+            // Parameter cards remain in the model for shortcuts and reset,
+            // but the shader page itself now presents only the list.
             // The shader that was selected can have been deleted from its folder.
             if (page.name == L"Shaders" && !ShaderListed(m_selectedShader))
                 if (const auto list = ShaderListOrder(); !list.empty())
                     m_selectedShader = list.front();
             for (const auto& card : page.cards)
             {
-                if (page.name == L"Shaders" && card.title != ShaderCatalog[m_selectedShader].label)
+                if (page.name == L"Shaders")
                     continue;
-                if (page.name != L"Shaders" && TabGroup(page, card) != tabs[size_t(m_activeCard)])
+                if (TabGroup(page, card) != tabs[size_t(m_activeCard)])
                     continue;
                 if (HiddenCustomRole(page, card))
                     continue;
@@ -2964,8 +2961,9 @@ void Direct2DHostWindow::Render()
             int id = shaderList[size_t(pos)];
             auto r =
                 D2D1::RectF(contentX + 6, currentY + 6 + row * 32, contentX + contentW - 20, currentY + 38 + row * 32);
-            // The card below the list names the selected shader; the rows mark
-            // no selection.
+            // Mark the selected shader subtly, so Reset Shader has a clear target.
+            if (id == m_selectedShader)
+                m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(r,5.f,5.f),m_brushActiveBg.Get());
             const bool on = m_pSettings->userShaders.shaders[id].enabled != 0;
             std::wstring text = ShaderDisplayName(id);
             auto label = r;
@@ -5191,6 +5189,8 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
         }
         else if (h.type == HitRegion::ShaderOptions)
         {
+            m_selectedShader = h.pageIndex;
+            InvalidateRect(m_hwnd,nullptr,FALSE);
             OpenShaderParameters(h.pageIndex);
             return;
         }
@@ -5873,7 +5873,12 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                     menu.externalWindowRow=0;
                     const int cmd=menu.Show(hwnd,anchor,pThis->Scale());
                     if(!*alive) return 0;
-                    if(cmd==0) pThis->OpenShaderParameters(id);
+                    if(cmd==0)
+                    {
+                        pThis->m_selectedShader=id;
+                        InvalidateRect(hwnd,nullptr,FALSE);
+                        pThis->OpenShaderParameters(id);
+                    }
                     else if(cmd==1) pThis->EditShaderMetadata(id);
                     else if(cmd==2||cmd==3) SearchShaderFile(hwnd,file,cmd==3);
                     else if(cmd==4) CopyShaderFile(hwnd,file);

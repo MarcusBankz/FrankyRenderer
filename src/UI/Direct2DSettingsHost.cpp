@@ -600,7 +600,11 @@ class Direct2DHostWindow
     bool m_displayProfiles = false;
     std::vector<DisplayProfiles::Device> m_devices;
     std::function<HRESULT(const PlaceboSettings&)> m_preview;
-    ComPtr<IShaderComparison> m_comparison;
+    // The popup lives on its renderer's video thread and is destroyed before
+    // that renderer releases its window. Owning the renderer here creates a
+    // cycle and can run its destructor recursively on popup close.
+    ComPtr<IShaderComparison> m_ownedComparison;
+    IShaderComparison* m_comparison = nullptr;
     bool m_testActive=false;
     void RefreshShaderTest()
     {
@@ -1394,7 +1398,7 @@ class Direct2DHostWindow
 
     ~Direct2DHostWindow()
     {
-        if(m_shaderOnly && m_pending) Preview();
+        // Pending edits are flushed on explicit close, not during graph teardown.
         if(m_comparison && m_testActive) m_comparison->SetShaderBypass(FALSE);
         HideShaderTooltip();
         SavePosition();
@@ -5364,7 +5368,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return TRUE;
     }
     case WM_APP + 301:
-        if (pThis)
+        if (pThis && pThis->m_pending)
             pThis->Preview();
         return 0;
     case WM_DISPLAYCHANGE:
@@ -5635,8 +5639,8 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
     {
         if (pThis)
         {
-            delete pThis;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            delete pThis;
         }
         return 0;
     }
@@ -5675,6 +5679,7 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     Direct2DHostWindow* pHost = new Direct2DHostWindow(nullptr, settings, standalone, shaderOnly);
 
     pHost->m_preview = std::move(preview);
+    if (!shaderOnly) pHost->m_ownedComparison = comparison;
     pHost->m_comparison = comparison;
     pHost->m_displayProfiles = displayProfiles;
     if (displayProfiles)

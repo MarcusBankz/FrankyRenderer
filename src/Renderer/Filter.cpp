@@ -27,6 +27,7 @@
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <utility>
 using Microsoft::WRL::ComPtr;
 
 namespace
@@ -2994,7 +2995,11 @@ STDMETHODIMP Renderer::SetShaderBypass(BOOL value)
 
 void VideoWindow::CloseShaderPopup()
 {
-    if (shaderPopup && IsWindow(shaderPopup)) DestroyWindow(shaderPopup);
+    if (shaderPopup && IsWindow(shaderPopup))
+    {
+        if (!preserveShaderPopup && shaderHost) SendMessageW(shaderHost,WM_APP+301,0,0);
+        DestroyWindow(shaderPopup);
+    }
 }
 
 LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -3060,7 +3065,7 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         }
         return 0;
     case WM_CLOSE:
-        DestroyWindow(hwnd); return 0;
+        self->CloseShaderPopup(); return 0;
     case WM_DESTROY:
     {
         HWND replacement=nullptr;
@@ -3083,8 +3088,9 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         StatisticsWindowPreferences::Write(L"PopupShaderY",DWORD(r.top));
         StatisticsWindowPreferences::Write(L"PopupShaderWidth",DWORD(r.right-r.left));
         StatisticsWindowPreferences::Write(L"PopupShaderHeight",DWORD(r.bottom-r.top));
-        if(self->shaderHost) Direct2DSettingsHost::Destroy(self->shaderHost);
-        self->shaderHost=nullptr; self->shaderDraft.reset();
+        const HWND host=std::exchange(self->shaderHost,nullptr);
+        if(host) Direct2DSettingsHost::Destroy(host);
+        self->shaderDraft.reset();
         if(replacement && IsWindow(replacement)) PostMessageW(replacement,RestoreShaderPopupMessage,0,0);
         return 0;
     }

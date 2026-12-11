@@ -3082,6 +3082,7 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
 void VideoWindow::RestoreShaderPopup()
 {
     if(shaderPopup && IsWindow(shaderPopup)) return;
+    if(!owner->Playing()) return;
     HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
     {
         std::lock_guard lock(shaderPopupIntentLock);
@@ -3471,7 +3472,12 @@ STDMETHODIMP Renderer::Run(REFERENCE_TIME start)
     if (SUCCEEDED(hr) && window && window->WindowExists())
     {
         if (m_pInputPin && m_pInputPin->IsConnected())
+        {
             StatisticsKey::Attach(window->GetWindowHWND());
+            // The owner can be assigned before the graph is ready. Retry
+            // restoration once the connected renderer actually starts.
+            PostMessageW(window->GetWindowHWND(),RestoreShaderPopupMessage,0,0);
+        }
         if (window->IsAutoShowEnabled())
             window->DoShowWindow(SW_SHOWNOACTIVATE);
     }
@@ -3508,7 +3514,12 @@ STDMETHODIMP Renderer::Pause()
     if (SUCCEEDED(hr) && window && window->WindowExists())
     {
         if (m_pInputPin && m_pInputPin->IsConnected())
+        {
             StatisticsKey::Attach(window->GetWindowHWND());
+            // The owner can be assigned before the graph is ready. Retry
+            // restoration once the connected renderer actually starts.
+            PostMessageW(window->GetWindowHWND(),RestoreShaderPopupMessage,0,0);
+        }
         if (window->IsAutoShowEnabled())
             window->DoShowWindow(SW_SHOWNOACTIVATE);
     }

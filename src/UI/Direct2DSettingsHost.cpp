@@ -622,6 +622,7 @@ class Direct2DHostWindow
     void SelectProfile(const std::wstring& selection);
     void SelectProfileMenu(const D2D1_RECT_F& rect);
     void SyncProfiles();
+    void RefreshShaders(const PlaceboSettings& next);
     void ResetControl(D2DControl& c);
     bool HandleProfileRequests();
     HWND m_edit = nullptr;
@@ -1393,7 +1394,8 @@ class Direct2DHostWindow
 
     ~Direct2DHostWindow()
     {
-        if(m_comparison) m_comparison->SetShaderBypass(FALSE);
+        if(m_shaderOnly && m_pending) Preview();
+        if(m_comparison && m_testActive) m_comparison->SetShaderBypass(FALSE);
         HideShaderTooltip();
         SavePosition();
         *m_alive = false;
@@ -1859,7 +1861,7 @@ void Direct2DHostWindow::Render()
         m_profileVersion = ProfilePage::g_version;
         m_shortcutsVersion = ShortcutsPage::g_version;
         InitPages();
-        SyncProfiles();
+        if (!m_shaderOnly) SyncProfiles();
         // Controls and tabs may have moved: drop highlights left at old places.
         m_hoverRect = m_previousHoverRect = m_pressRect = {};
         m_hoverTab = -1;
@@ -3460,7 +3462,7 @@ void Direct2DHostWindow::Render()
 void Direct2DHostWindow::Changed()
 {
     ++m_generation;
-    if (HandleProfileRequests())
+    if (!m_shaderOnly && HandleProfileRequests())
         return;
     if (FAILED(ValidateSettings(*m_pSettings)))
     {
@@ -5694,6 +5696,32 @@ void Direct2DSettingsHost::Resize(HWND hwnd, const RECT& bounds)
                      bounds.bottom - bounds.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+}
+
+void Direct2DHostWindow::RefreshShaders(const PlaceboSettings& next)
+{
+    if (!m_shaderOnly || m_pending || m_edit || GetCapture()==m_hwnd) return;
+    const auto playing = ContentProfiles::PlayingProfile();
+    const auto selection = playing.empty() ? ContentProfiles::DefaultName : playing;
+    auto view = next;
+    const auto profiles = ContentProfiles::Load();
+    if (const auto* profile = ContentProfiles::Find(profiles, selection))
+        view = ContentProfiles::Apply(next,*profile);
+    if (selection == m_selection && !memcmp(&view.userShaders,&m_applied.userShaders,sizeof(view.userShaders)))
+    {
+        m_base = next;
+        return;
+    }
+    m_base = next;
+    m_selection = selection;
+    LoadEditTarget();
+}
+
+void Direct2DSettingsHost::RefreshShaders(HWND hwnd, const PlaceboSettings& settings)
+{
+    if (hwnd)
+        if (auto* host = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA)))
+            host->RefreshShaders(settings);
 }
 
 void Direct2DSettingsHost::Save(HWND hwnd, PlaceboSettings* outSettings)

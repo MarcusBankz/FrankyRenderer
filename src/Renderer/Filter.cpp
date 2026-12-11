@@ -3012,10 +3012,18 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
     case WM_SIZE:
         if(self->shaderHost) { RECT r{}; GetClientRect(hwnd,&r); Direct2DSettingsHost::Resize(self->shaderHost,r); }
         return 0;
+    case WM_TIMER:
+        if(wp==1 && self->shaderHost)
+        {
+            PlaceboSettings next;
+            if(SUCCEEDED(self->owner->GetSettings(&next))) Direct2DSettingsHost::RefreshShaders(self->shaderHost,next);
+        }
+        return 0;
     case WM_CLOSE:
         DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
     {
+        KillTimer(hwnd,1);
         RECT r{}; GetWindowRect(hwnd,&r);
         StatisticsWindowPreferences::Write(L"PopupShaderX",DWORD(r.left));
         StatisticsWindowPreferences::Write(L"PopupShaderY",DWORD(r.top));
@@ -3061,8 +3069,15 @@ void VideoWindow::ToggleShaderPopup()
     if(!popup) { shaderDraft.reset(); return; }
     GetClientRect(popup,&r);
     shaderHost=Direct2DSettingsHost::Create(popup,r,shaderDraft.get(),false,
-        [this](const PlaceboSettings& next) { return owner->SetSettings(&next); },false,owner,true);
+        [this](const PlaceboSettings& next) {
+            PlaceboSettings current;
+            const HRESULT hr=owner->GetSettings(&current);
+            if(FAILED(hr)) return hr;
+            current.userShaders=next.userShaders;
+            return owner->SetSettings(&current);
+        },false,owner,true);
     if(!shaderHost) { CloseShaderPopup(); return; }
+    SetTimer(popup,1,300,nullptr);
     const int opacity=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
     SetLayeredWindowAttributes(popup,0,BYTE(MulDiv(opacity,255,100)),LWA_ALPHA);
     SetWindowPos(popup,StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)?HWND_TOPMOST:HWND_NOTOPMOST,

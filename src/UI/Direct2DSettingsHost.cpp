@@ -372,6 +372,9 @@ class Direct2DHostWindow
     PlaceboSettings* m_pSettings = nullptr;
     bool m_standalone = false;
     bool m_shaderOnly = false;
+    // A parameter-only host shares the normal card renderer, not the shader list.
+    int m_parameterShader = -1;
+    bool ParameterOnly() const { return m_parameterShader >= 0; }
     int m_popupOpacity = 100;
     bool m_popupPinned = false, m_popupOpacityDrag = false;
     D2D1_RECT_F m_popupOpacityTrack = {};
@@ -1369,8 +1372,9 @@ class Direct2DHostWindow
     // Pages model
     std::vector<D2DPage> m_pages;
 
-    Direct2DHostWindow(HWND hwnd, PlaceboSettings* settings, bool standalone, bool shaderOnly = false)
-        : m_hwnd(hwnd), m_pSettings(settings), m_standalone(standalone), m_shaderOnly(shaderOnly)
+    Direct2DHostWindow(HWND hwnd, PlaceboSettings* settings, bool standalone, bool shaderOnly = false, int parameterShader = -1)
+        : m_hwnd(hwnd), m_pSettings(settings), m_standalone(standalone),
+          m_shaderOnly(shaderOnly || parameterShader >= 0), m_parameterShader(parameterShader)
     {
         m_accepted = m_applied = m_saved = m_base = *settings;
         const auto playing = ContentProfiles::PlayingProfile();
@@ -1626,6 +1630,7 @@ static std::vector<std::wstring> CardTabs(const D2DPage& page)
 
 void Direct2DHostWindow::RestorePosition()
 {
+    if (ParameterOnly()) return;
     if (m_shaderOnly)
     {
         m_scrollY = float(StatisticsWindowPreferences::Read(L"PopupShaderScroll",0));
@@ -1650,6 +1655,7 @@ void Direct2DHostWindow::RestorePosition()
 
 void Direct2DHostWindow::SavePosition() const
 {
+    if (ParameterOnly()) return;
     if (m_shaderOnly)
     {
         StatisticsWindowPreferences::Write(L"PopupShaderScroll", DWORD(std::max(0.f,m_scrollY)));
@@ -2029,8 +2035,8 @@ void Direct2DHostWindow::Render()
 
     std::vector<RenderCardItem> cardsToRender;
 
-    bool isSearching = !m_searchQuery.empty();
-    float currentY = 16.0f;
+    bool isSearching = !ParameterOnly() && !m_searchQuery.empty();
+    float currentY = ParameterOnly() ? 8.f : 16.0f;
 
     // Search stays at the right edge; page reset sits on the row below it.
     const float searchRight = contentX + contentW;
@@ -2067,7 +2073,7 @@ void Direct2DHostWindow::Render()
     // Profiles have nothing to reset; Shortcuts reset only their keys.
     const std::wstring activeName =
         m_activePage >= 0 && m_activePage < int(m_pages.size()) ? m_pages[m_activePage].name : std::wstring();
-    if (!isSearching && !activeName.empty() && activeName != L"Profiles")
+    if (!ParameterOnly() && !isSearching && !activeName.empty() && activeName != L"Profiles")
     {
         // Buttons styled like the tabs and on their row, sized to the label.
         const auto button = [&](const std::wstring& label, float right, HitRegion::Type type)
@@ -2197,7 +2203,25 @@ void Direct2DHostWindow::Render()
     DrawSearchBox(D2D1::RectF(searchRight - searchWidth, currentY, searchRight, currentY + 32));
     }
 
-    if (!isSearching)
+    if (ParameterOnly())
+    {
+        if (ShaderListed(m_parameterShader))
+            for (auto& page : m_pages)
+                for (auto& card : page.cards)
+                    if (card.title == ShaderCatalog[m_parameterShader].label)
+                    {
+                        RenderCardItem item;
+                        item.pCard = &card;
+                        item.pageName = page.name;
+                        for (auto& control : card.controls)
+                        {
+                            if (control.refreshChoices) control.choices = control.refreshChoices();
+                            if (!control.hidden) item.visibleControls.push_back(&control);
+                        }
+                        cardsToRender.push_back(std::move(item));
+                    }
+    }
+    else if (!isSearching)
     {
         if (m_activePage >= 0 && m_activePage < static_cast<int>(m_pages.size()))
         {
@@ -2470,7 +2494,7 @@ void Direct2DHostWindow::Render()
     // Reserve the name first, retaining only a minimal ellipsis slot for Category
     // when the available width cannot accommodate both full texts.
     float nameWidth = 0.f;
-    if (!isSearching && activeName == L"Shaders")
+    if (!ParameterOnly() && !isSearching && activeName == L"Shaders")
         for (int id : ShaderListOrder())
         {
             const auto name = ShaderDisplayName(id);
@@ -2482,7 +2506,7 @@ void Direct2DHostWindow::Render()
         std::max(categoryCenter-halfCategory,shaderAnchor+std::ceil(nameWidth)+12.f));
     const float categoryRight = std::min(categoryLimit,
         std::max(categoryLeft+ellipsisWidth,2.f*categoryCenter-categoryLeft));
-    if (!isSearching && activeName == L"Shaders")
+    if (!ParameterOnly() && !isSearching && activeName == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
         // This slider changes the settings window only, not the renderer.
@@ -2560,7 +2584,7 @@ void Direct2DHostWindow::Render()
                                nullptr);
     currentY -= m_scrollY;
     m_shaderList = {};
-    if (!isSearching && m_pages[m_activePage].name == L"Shaders")
+    if (!ParameterOnly() && !isSearching && m_pages[m_activePage].name == L"Shaders")
     {
         ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
         const auto shaderList = FilteredShaders();
@@ -5272,7 +5296,7 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
-    if (key == 'F' && (GetKeyState(VK_CONTROL) & 0x8000))
+    if (!ParameterOnly() && key == 'F' && (GetKeyState(VK_CONTROL) & 0x8000))
     {
         if (m_shaderOnly)
         {

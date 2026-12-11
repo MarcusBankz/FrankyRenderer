@@ -39,6 +39,7 @@ constexpr UINT_PTR ShortcutMessageTimer = 0x4652534d;
 constexpr UINT_PTR StillPictureTimer = 0x46525350;
 constexpr UINT StatisticsDisplayMessage = WM_APP + 0x4b6;
 constexpr UINT RestoreShaderPopupMessage = WM_APP + 0x4b7;
+constexpr UINT StatisticsSessionClosedMessage = WM_APP + 0x4b8;
 // Session intent is keyed by the player, never by a retiring renderer.
 std::mutex statisticsIntentLock;
 struct StatisticsSession { HWND player=nullptr; HWND video=nullptr; bool stop=false; HMODULE module=nullptr; };
@@ -851,7 +852,7 @@ DWORD WINAPI VideoWindow::StatisticsThread(void* context)
                 statisticsIntent.erase(it);
             }
         }
-        if(notify && IsWindow(notify)) PostMessageW(notify,StatisticsDisplayMessage,0,0);
+        if(notify && IsWindow(notify)) PostMessageW(notify,StatisticsSessionClosedMessage,0,0);
     }
     session.reset();
     FreeLibraryAndExitThread(module,0);
@@ -900,6 +901,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 {
     const HWND hwnd=GetWindowHWND();
     const bool detached=enabled && StatisticsWindowPreferences::Detached();
+    statisticsDetachedRequested=detached;
     const bool opened=SetPlayerStatistics(GetAncestor(hwnd,GA_ROOT),hwnd,detached);
     owner->backend.SetStatisticsDetached(opened);
     owner->backend.ShowStatistics(enabled);
@@ -911,6 +913,13 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
     if(msg==RestoreShaderPopupMessage) { RestoreShaderPopup(); RestoreStatisticsDisplay(); return 0; }
+    if (msg == StatisticsSessionClosedMessage)
+    {
+        bool exists;
+        { std::lock_guard lock(statisticsIntentLock); exists=statisticsIntent.count(GetAncestor(hwnd,GA_ROOT))!=0; }
+        if (!exists && statisticsDetachedRequested) ApplyStatisticsDisplay(false);
+        return 0;
+    }
     if (msg == StatisticsDisplayMessage)
     {
         ApplyStatisticsDisplay(w != 0);
@@ -920,7 +929,7 @@ INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     {
         if (!owner->backend.StatisticsVisible())
             KillTimer(hwnd, StatisticsModeTimer);
-        else if (owner->Playing())
+        else if (owner->Playing() && statisticsDetachedRequested != StatisticsWindowPreferences::Detached())
             ApplyStatisticsDisplay(true);
         return 0;
     }
@@ -1241,7 +1250,9 @@ bool VideoWindow::ReadPlayerStatistics(HWND player, std::wstring& text, int& sca
         if (video && GetAncestor(video, GA_ROOT)==player)
             return renderer->backend.TryStatisticsSnapshot(text, scale);
     }
-    return false;
+    // During graph handover clear stream-specific values, not the HWND.
+    text.clear();
+    return true;
 }
 
 

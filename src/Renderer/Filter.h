@@ -107,6 +107,7 @@ class VideoWindow final : public CBaseControlWindow
     HRESULT prepared = E_UNEXPECTED;
     static DWORD WINAPI WindowThread(void*);
     HRESULT PrepareOnThread();
+    bool statisticsDetachedRequested = false;
     static DWORD WINAPI StatisticsThread(void*);
     static bool SetPlayerStatistics(HWND player, HWND video, bool enabled);
     void RestoreStatisticsDisplay();

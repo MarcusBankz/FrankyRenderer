@@ -1673,6 +1673,7 @@ struct ShaderParameterFrame
     HWND host = nullptr, ok = nullptr, cancel = nullptr;
     PlaceboSettings opening, draft, last, previewBase;
     unsigned touched = 0;
+    bool touchedAuto = false, touchedOrder = false;
     std::wstring selection, editing, display;
     int palette = -1;
     bool owned = false;
@@ -1735,6 +1736,12 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
                         baseline.values[i]=now.values[i];
                     }
                 }
+                if (!f->touchedAuto) f->opening.shaderAutoOrder = f->last.shaderAutoOrder = current.shaderAutoOrder;
+                if (!f->touchedOrder)
+                {
+                    memcpy(f->opening.userShaders.order,current.userShaders.order,sizeof(current.userShaders.order));
+                    memcpy(f->last.userShaders.order,current.userShaders.order,sizeof(current.userShaders.order));
+                }
                 if (memcmp(&f->draft,&current,sizeof(PlaceboSettings)))
                 {
                     f->draft = f->previewBase = current;
@@ -1775,8 +1782,24 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
         {
             auto* child = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(f->host,GWLP_USERDATA));
             if (child) { child->EndEdit(); if (child->m_pending) child->Preview(); }
-            if (LOWORD(wp) == IDCANCEL && MergeShaderParameterDelta(*f->source->m_pSettings,f->last,f->opening,f->id,true))
-                f->source->Changed();
+            if (LOWORD(wp) == IDCANCEL)
+            {
+                auto& target = *f->source->m_pSettings;
+                bool changed = MergeShaderParameterDelta(target,f->last,f->opening,f->id,true);
+                if (f->touchedAuto && target.shaderAutoOrder == f->last.shaderAutoOrder)
+                {
+                    target.shaderAutoOrder = f->opening.shaderAutoOrder;
+                    changed = true;
+                }
+                // A chain move affects all shaders. Never restore the opening
+                // permutation if another editor has subsequently changed it.
+                if (f->touchedOrder && !memcmp(target.userShaders.order,f->last.userShaders.order,sizeof(target.userShaders.order)))
+                {
+                    memcpy(target.userShaders.order,f->opening.userShaders.order,sizeof(target.userShaders.order));
+                    changed = true;
+                }
+                if (changed) f->source->Changed();
+            }
         }
         DestroyWindow(hwnd); return 0;
     case WM_CLOSE:
@@ -1835,7 +1858,26 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
             const unsigned bit=1u<<i;
             if (((before.overrides^after.overrides)&bit)||before.values[i]!=after.values[i]) f->touched|=bit;
         }
-        if (MergeShaderParameterDelta(*f->source->m_pSettings,f->previewBase,next,f->id)) f->source->Changed();
+        auto& target = *f->source->m_pSettings;
+        bool changed = MergeShaderParameterDelta(target,f->previewBase,next,f->id);
+        if (f->previewBase.shaderAutoOrder != next.shaderAutoOrder)
+        {
+            f->touchedAuto = true;
+            target.shaderAutoOrder = f->last.shaderAutoOrder = next.shaderAutoOrder;
+            changed = true;
+        }
+        if (memcmp(f->previewBase.userShaders.order,next.userShaders.order,sizeof(next.userShaders.order)))
+        {
+            // Reject a stale permutation rather than overwriting a later move.
+            if (!memcmp(target.userShaders.order,f->previewBase.userShaders.order,sizeof(next.userShaders.order)))
+            {
+                f->touchedOrder = true;
+                memcpy(target.userShaders.order,next.userShaders.order,sizeof(next.userShaders.order));
+                memcpy(f->last.userShaders.order,next.userShaders.order,sizeof(next.userShaders.order));
+                changed = true;
+            }
+        }
+        if (changed) f->source->Changed();
         MergeShaderParameterDelta(f->last,f->previewBase,next,f->id);
         f->previewBase=next;
         return S_OK;
@@ -2438,8 +2480,7 @@ void Direct2DHostWindow::Render()
                         for (auto& control : card.controls)
                         {
                             if (control.refreshChoices) control.choices = control.refreshChoices();
-                            if (!control.hidden && control.id != L"Chain Position" && control.name != L"Chain Position" && control.name != L"Automatic Order")
-                                item.visibleControls.push_back(&control);
+                            if (!control.hidden) item.visibleControls.push_back(&control);
                         }
                         cardsToRender.push_back(std::move(item));
                     }

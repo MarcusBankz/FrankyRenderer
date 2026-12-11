@@ -1676,6 +1676,7 @@ struct ShaderParameterFrame
     bool touchedAuto = false, touchedOrder = false;
     std::wstring selection, editing, display;
     int palette = -1;
+    HFONT font = nullptr;
     bool owned = false;
     bool Valid() const
     {
@@ -1706,14 +1707,31 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
     if (!f) return DefWindowProcW(hwnd,msg,wp,lp);
     switch (msg)
     {
+    case WM_GETMINMAXINFO:
+        {
+            auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
+            limits->ptMinTrackSize.x = MulDiv(560,GetDpiForWindow(hwnd),96);
+            limits->ptMinTrackSize.y = MulDiv(140,GetDpiForWindow(hwnd),96);
+        }
+        return 0;
+    case WM_NCHITTEST:
+        {
+            const auto hit = DefWindowProcW(hwnd,msg,wp,lp);
+            if (hit != HTCLIENT) return hit;
+            POINT p = {GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}; ScreenToClient(hwnd,&p);
+            RECT r = {}; GetClientRect(hwnd,&r);
+            const int dpi = GetDpiForWindow(hwnd);
+            if (p.y < MulDiv(36,dpi,96) && p.x < r.right-MulDiv(156,dpi,96)) return HTCAPTION;
+            return HTCLIENT;
+        }
     case WM_SIZE:
         if (f->host)
         {
             RECT r = {}; GetClientRect(hwnd,&r);
-            const int bar = MulDiv(40,GetDpiForWindow(hwnd),96);
-            const int bw = MulDiv(90,GetDpiForWindow(hwnd),96);
-            MoveWindow(f->ok, std::max(0L,r.right-2*bw-12), 4, bw, bar-8, TRUE);
-            MoveWindow(f->cancel, std::max(0L,r.right-bw-6), 4, bw, bar-8, TRUE);
+            const int dpi = GetDpiForWindow(hwnd);
+            const int bar = MulDiv(36,dpi,96), bw = MulDiv(68,dpi,96), gap = MulDiv(6,dpi,96);
+            MoveWindow(f->ok, std::max(0L,r.right-2*bw-2*gap), gap, bw, bar-2*gap, TRUE);
+            MoveWindow(f->cancel, std::max(0L,r.right-bw-gap), gap, bw, bar-2*gap, TRUE);
             MoveWindow(f->host,0,bar,r.right,std::max(0L,r.bottom-bar),TRUE);
         }
         return 0;
@@ -1765,16 +1783,45 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
                 f->palette = g_menuPaletteVersion;
                 ApplyMenuFrameColors(hwnd);
                 InvalidateRect(hwnd,nullptr,TRUE);
+                InvalidateRect(f->ok,nullptr,TRUE);
+                InvalidateRect(f->cancel,nullptr,TRUE);
                 InvalidateRect(f->host,nullptr,FALSE);
             }
         }
         return 0;
-    case WM_ERASEBKGND:
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT:
         {
-            RECT r = {}; GetClientRect(hwnd,&r);
-            HBRUSH brush = CreateSolidBrush(MenuColorRef(CurrentMenuPalette().app));
-            FillRect(reinterpret_cast<HDC>(wp),&r,brush); DeleteObject(brush);
-            return 1;
+            PAINTSTRUCT ps; HDC dc=BeginPaint(hwnd,&ps);
+            RECT r={}; GetClientRect(hwnd,&r);
+            const auto palette=CurrentMenuPalette();
+            HBRUSH bg=CreateSolidBrush(MenuColorRef(palette.app));
+            FillRect(dc,&r,bg); DeleteObject(bg);
+            const int dpi=GetDpiForWindow(hwnd);
+            r.bottom=MulDiv(36,dpi,96);
+            bg=CreateSolidBrush(MenuColorRef(palette.cardHeader)); FillRect(dc,&r,bg); DeleteObject(bg);
+            r.left=MulDiv(14,dpi,96); r.right-=MulDiv(156,dpi,96);
+            const auto title=f->Valid()?f->source->ShaderDisplayName(f->id):std::wstring();
+            SetBkMode(dc,TRANSPARENT); SetTextColor(dc,MenuColorRef(palette.textMain));
+            const auto old=SelectObject(dc,f->font?f->font:GetStockObject(DEFAULT_GUI_FONT));
+            DrawTextW(dc,title.c_str(),-1,&r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            SelectObject(dc,old); EndPaint(hwnd,&ps); return 0;
+        }
+    case WM_DRAWITEM:
+        {
+            auto* d=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if (d->CtlID!=IDOK && d->CtlID!=IDCANCEL) break;
+            const auto palette=CurrentMenuPalette();
+            auto r=d->rcItem;
+            HBRUSH bg=CreateSolidBrush(MenuColorRef(d->itemState&ODS_SELECTED?palette.activeBg:palette.input));
+            FillRect(d->hDC,&r,bg); DeleteObject(bg);
+            HBRUSH edge=CreateSolidBrush(MenuColorRef(d->itemState&ODS_FOCUS?palette.accent:palette.border));
+            FrameRect(d->hDC,&r,edge); DeleteObject(edge);
+            SetBkMode(d->hDC,TRANSPARENT); SetTextColor(d->hDC,MenuColorRef(palette.textMain));
+            const auto old=SelectObject(d->hDC,f->font?f->font:GetStockObject(DEFAULT_GUI_FONT));
+            const auto label=Tr(d->CtlID==IDOK?L"OK":L"Cancel");
+            DrawTextW(d->hDC,label.c_str(),-1,&r,DT_SINGLELINE|DT_VCENTER|DT_CENTER|DT_NOPREFIX);
+            SelectObject(d->hDC,old); return TRUE;
         }
     case WM_COMMAND:
         if (LOWORD(wp) != IDOK && LOWORD(wp) != IDCANCEL) break;
@@ -1812,6 +1859,7 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
             if (it != windows.end() && it->second == hwnd) windows.erase(it);
         }
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        if (f->font) DeleteObject(f->font);
         if (f->owned) delete f;
         break;
     }
@@ -1840,13 +1888,14 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     const int dpi = GetDpiForWindow(m_hwnd);
     const int width = MulDiv(760,dpi,96), height = MulDiv(std::clamp(140+ShaderCatalog[id].count*70,280,740),dpi,96);
     HWND window = CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,ShaderDisplayName(id).c_str(),
-        WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,owner.left+32,owner.top+32,width,height,
+        WS_POPUP|WS_THICKFRAME,owner.left+32,owner.top+32,width,height,
         GetAncestor(m_hwnd,GA_ROOT),nullptr,module,frame.get());
     if (!window) return;
     frame->owned = true;
     auto* f = frame.release();
-    f->ok = CreateWindowW(L"BUTTON",Tr(L"OK").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDOK)),module,nullptr);
-    f->cancel = CreateWindowW(L"BUTTON",Tr(L"Cancel").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDCANCEL)),module,nullptr);
+    f->font=CreateFontW(-MulDiv(14,dpi,96),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,MenuGdiFont());
+    f->ok = CreateWindowW(L"BUTTON",Tr(L"OK").c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDOK)),module,nullptr);
+    f->cancel = CreateWindowW(L"BUTTON",Tr(L"Cancel").c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDCANCEL)),module,nullptr);
     auto* child = new Direct2DHostWindow(nullptr,&f->draft,true,true,id);
     child->m_preview = [f](const PlaceboSettings& next) -> HRESULT
     {

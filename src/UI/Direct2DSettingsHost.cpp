@@ -3409,7 +3409,8 @@ void Direct2DHostWindow::Render()
                   size.height,
                   -1);
 
-    if (m_keyboardIndex >= 0 && m_keyboardIndex < int(m_hitRegions.size()))
+    if (m_keyboardIndex >= 0 && m_keyboardIndex < int(m_hitRegions.size()) &&
+        m_hitRegions[m_keyboardIndex].type != HitRegion::PopupDrag)
         m_pRenderTarget->DrawRoundedRectangle(
             D2D1::RoundedRect(D2D1::RectF(m_hitRegions[m_keyboardIndex].rect.left - 3,
                                           m_hitRegions[m_keyboardIndex].rect.top - 3,
@@ -4725,6 +4726,8 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
         }
         else if (h.type == HitRegion::PopupDrag)
         {
+            m_hoverRect = m_previousHoverRect = m_pressRect = {};
+            InvalidateRect(m_hwnd,nullptr,FALSE);
             POINT cursor{}; GetCursorPos(&cursor);
             ReleaseCapture(); SendMessageW(GetAncestor(m_hwnd,GA_ROOT),WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(cursor.x,cursor.y)); return;
         }
@@ -5004,7 +5007,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
     for (const auto& hit : m_hitRegions)
         if (x >= hit.rect.left && x <= hit.rect.right && y >= hit.rect.top && y <= hit.rect.bottom &&
             hit.type != HitRegion::Scrollbar && hit.type != HitRegion::NavItem && hit.type != HitRegion::SearchBox &&
-            hit.type != HitRegion::TabClose)
+            hit.type != HitRegion::TabClose && hit.type != HitRegion::PopupDrag)
         {
             if (hit.type == HitRegion::CardTab)
                 tab = hit.pageIndex;
@@ -5296,7 +5299,9 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
     if (key == VK_TAB && !m_hitRegions.empty())
     {
         const int n = int(m_hitRegions.size());
-        m_keyboardIndex = (m_keyboardIndex + ((GetKeyState(VK_SHIFT) & 0x8000) ? n - 1 : 1) + n) % n;
+        do {
+            m_keyboardIndex = (m_keyboardIndex + ((GetKeyState(VK_SHIFT) & 0x8000) ? n - 1 : 1) + n) % n;
+        } while (m_hitRegions[m_keyboardIndex].type == HitRegion::PopupDrag);
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }

@@ -3017,8 +3017,26 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         return 0;
     }
     case WM_NCCALCSIZE:
-        if(wp) return 0;
-        break;
+        return 0;
+    case WM_NCPAINT:
+        return 0;
+    case WM_NCACTIVATE:
+        return TRUE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps{};
+        HDC dc=BeginPaint(hwnd,&ps);
+        RECT r{}; GetClientRect(hwnd,&r);
+        const auto palette=CurrentMenuPalette();
+        HBRUSH background=CreateSolidBrush(MenuColorRef(palette.app));
+        FillRect(dc,&r,background); DeleteObject(background);
+        HBRUSH border=CreateSolidBrush(MenuColorRef(palette.border));
+        FrameRect(dc,&r,border); DeleteObject(border);
+        EndPaint(hwnd,&ps);
+        return 0;
+    }
     case WM_NCHITTEST:
     {
         RECT r{}; GetWindowRect(hwnd,&r);
@@ -3032,6 +3050,7 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
     }
     case WM_SIZE:
         if(self->shaderHost) { RECT r{}; GetClientRect(hwnd,&r); InflateRect(&r,-8,-8); Direct2DSettingsHost::Resize(self->shaderHost,r); }
+        InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
         if(wp==1 && self->shaderHost)
@@ -3151,6 +3170,7 @@ void VideoWindow::ToggleShaderPopup()
     }
     SetTimer(popup,1,300,nullptr);
     const int opacity=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
+    ApplyMenuFrameColors(popup);
     SetLayeredWindowAttributes(popup,0,BYTE(MulDiv(opacity,255,100)),LWA_ALPHA);
     SetWindowPos(popup,StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)?HWND_TOPMOST:HWND_NOTOPMOST,
         0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);

@@ -298,8 +298,6 @@ struct HitRegion
         Action,
         ResetValue,
         Scrollbar,
-        ShaderRows,
-        ShaderRowsValue,
         ShaderSearch,
         ShaderSearchClear,
         ShaderFilter,
@@ -793,9 +791,7 @@ class Direct2DHostWindow
     float m_scrollY = 0.0f;
     float m_maxScrollY = 0.0f;
     // Rows of the shader list shown at once.
-    static int MaxShaderListRows() { return std::max(1, ShaderListedCount()); }
-    static int MinShaderListRows() { return std::min(7, MaxShaderListRows()); }
-    bool m_editingShaderRows = false, m_editingShaderSearch = false;
+    bool m_editingShaderSearch = false;
     std::wstring m_shaderQuery;
     HWND m_shaderTooltip = nullptr;
     int m_tooltipShader = -1;
@@ -1346,31 +1342,11 @@ class Direct2DHostWindow
         m_shaderQuery = q;
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
-    int ShaderListRows = 15;
+    int m_visibleShaderRows = 1;
     int m_selectedShader = 0, m_shaderOffset = 0;
     int m_scrollDrag = 0;
     float m_scrollGrab = 0;
     D2D1_RECT_F m_scrollTrack = {}, m_scrollThumb = {}, m_shaderList = {};
-    bool m_draggingShaderRows = false;
-    D2D1_RECT_F m_shaderRowsTrack = {};
-
-    void SetShaderRows(int rows)
-    {
-        ShaderListRows = std::clamp(rows, MinShaderListRows(), MaxShaderListRows());
-        StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderRows", L"PopupShaderRows"), DWORD(ShaderListRows));
-        m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(FilteredShaders().size()) - ShaderListRows));
-        InvalidateRect(m_hwnd, nullptr, FALSE);
-    }
-
-    void SetShaderRowsFromX(float x)
-    {
-        const float width = m_shaderRowsTrack.right - m_shaderRowsTrack.left;
-        if (width <= 0.f)
-            return;
-        const float fraction = std::clamp((x - m_shaderRowsTrack.left) / width, 0.f, 1.f);
-        SetShaderRows(MinShaderListRows() + int(std::round(fraction * (MaxShaderListRows() - MinShaderListRows()))));
-    }
-
     void DrawScrollbar(D2D1_RECT_F track, float offset, float extent, float viewport, int target);
     std::wstring m_searchQuery;
     bool m_searchFocused = false;
@@ -2901,9 +2877,9 @@ void Direct2DHostWindow::Render()
         // Fit complete rows to the remaining viewport, not a persisted row limit.
         m_scrollY = 0.f;
         currentY = viewportTop;
-        ShaderListRows = std::max(1, int(std::floor((size.height - currentY - 30.f) / 32.f)));
+        m_visibleShaderRows = std::max(1, int(std::floor((size.height - currentY - 30.f) / 32.f)));
         const auto shaderList = FilteredShaders();
-        const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
+        const int shownRows = std::min(m_visibleShaderRows, int(shaderList.size()));
         const int layoutRows = std::max(1, shownRows);
         m_shaderList = D2D1::RectF(
             contentX, currentY, contentX + contentW, std::max(currentY + 18 + layoutRows * 32, size.height - 8.f));
@@ -3886,7 +3862,7 @@ void Direct2DHostWindow::DrawSearchBox(D2D1_RECT_F box, bool shader)
                               m_brushTextMuted.Get(),
                               1.5f);
     const auto text = SearchEditRect(box);
-    const bool typing = m_edit && !m_editControl && !m_renamingDisplay && !m_editingShaderRows && m_editingShaderSearch == shader;
+    const bool typing = m_edit && !m_editControl && !m_renamingDisplay && m_editingShaderSearch == shader;
     if (typing)
     {
         // Keep the native field inside the box when the layout changes.
@@ -4683,19 +4659,8 @@ void Direct2DHostWindow::EndEdit(bool accept)
         m_edit = nullptr;
         m_editControl = nullptr;
         m_renamingDisplay = false;
-        const bool rowsEdit = m_editingShaderRows;
-        m_editingShaderRows = false;
         m_editingShaderSearch = false;
         DestroyWindow(edit);
-        if (rowsEdit)
-        {
-            wchar_t* end = nullptr;
-            const long rows = wcstol(text, &end, 10);
-            if (accept && end != text && *end == 0)
-                SetShaderRows(int(std::clamp(rows, 1L, 128L)));
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
         if (!control)
             return;
         float value = 0;
@@ -4846,7 +4811,7 @@ void Direct2DHostWindow::EditChanged()
         return;
     wchar_t text[128];
     GetWindowTextW(m_edit, text, 128);
-    if (m_renamingDisplay || m_editingShaderRows)
+    if (m_renamingDisplay)
         return;
     if (m_editingShaderSearch)
     {
@@ -4876,7 +4841,7 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
     if (msg == WM_GETDLGCODE)
         return DLGC_WANTALLKEYS;
     // Leaving the field (for example to the host's OK button) commits it.
-    if (msg == WM_KILLFOCUS && (p->m_renamingDisplay || p->m_editControl || p->m_editingShaderRows))
+    if (msg == WM_KILLFOCUS && (p->m_renamingDisplay || p->m_editControl))
     {
         p->EndEdit();
         return 0;
@@ -4892,7 +4857,7 @@ LRESULT CALLBACK Direct2DHostWindow::EditProc(HWND h, UINT msg, WPARAM w, LPARAM
         }
         if (w == VK_ESCAPE && p->m_editingShaderSearch)
             p->SetShaderQuery(L"");
-        if (w == VK_ESCAPE && !p->m_editControl && !p->m_editingShaderRows && !p->m_editingShaderSearch)
+        if (w == VK_ESCAPE && !p->m_editControl && !p->m_editingShaderSearch)
         {
             p->m_searchQuery.clear();
             p->m_scrollY = 0;
@@ -5123,25 +5088,6 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
                 SetWindowTextW(m_edit, m_shaderQuery.c_str());
                 SendMessageW(m_edit, EM_SETSEL, 0, -1);
             }
-            return;
-        }
-        else if (h.type == HitRegion::ShaderRowsValue)
-        {
-            BeginEdit(nullptr, h.rect);
-            m_editingShaderRows = true;
-            if (m_edit)
-            {
-                SetWindowTextW(m_edit, std::to_wstring(ShaderListRows).c_str());
-                SendMessageW(m_edit, EM_SETSEL, 0, -1);
-            }
-            return;
-        }
-        else if (h.type == HitRegion::ShaderRows)
-        {
-            m_draggingShaderRows = true;
-            m_shaderRowsTrack = h.trackRect;
-            SetCapture(m_hwnd);
-            SetShaderRowsFromX(x);
             return;
         }
         else if (h.type == HitRegion::ShaderOptions)
@@ -5396,12 +5342,6 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
         }
     Hover(hovered, tab, interactive, slider);
 
-    if (m_draggingShaderRows && (flags & MK_LBUTTON))
-    {
-        SetShaderRowsFromX(x);
-        return;
-    }
-
     if (m_scrollDrag && (flags & MK_LBUTTON))
     {
         float thumb = m_scrollThumb.bottom - m_scrollThumb.top;
@@ -5409,7 +5349,7 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
         float f = travel > 0 ? std::clamp((y - m_scrollTrack.top - m_scrollGrab) / travel, 0.f, 1.f) : 0;
         EndEdit();
         if (m_scrollDrag == -2)
-            m_shaderOffset = int(std::round(f * std::max(0, int(FilteredShaders().size()) - ShaderListRows)));
+            m_shaderOffset = int(std::round(f * std::max(0, int(FilteredShaders().size()) - m_visibleShaderRows)));
         else
             m_scrollY = f * m_maxScrollY;
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -5431,12 +5371,6 @@ void Direct2DHostWindow::OnMouseMove(float x, float y, WPARAM flags)
 void Direct2DHostWindow::OnLButtonUp(float x, float y)
 {
     if (m_popupOpacityDrag) { m_popupOpacityDrag=false; if(GetCapture()==m_hwnd) ReleaseCapture(); return; }
-    if (m_draggingShaderRows)
-    {
-        m_draggingShaderRows = false;
-        if (GetCapture() == m_hwnd)
-            ReleaseCapture();
-    }
     if (m_stepControl)
     {
         StopNumberRepeat();
@@ -5465,7 +5399,7 @@ void Direct2DHostWindow::OnMouseWheel(short delta, float x, float y)
         y >= m_shaderList.top && y <= m_shaderList.bottom)
     {
         const int offset =
-            std::clamp(m_shaderOffset - int(delta / 120) * 3, 0, std::max(0, int(FilteredShaders().size()) - ShaderListRows));
+            std::clamp(m_shaderOffset - int(delta / 120) * 3, 0, std::max(0, int(FilteredShaders().size()) - m_visibleShaderRows));
         if (offset != m_shaderOffset)
         {
             m_shaderOffset = offset;
@@ -5654,6 +5588,14 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
     if (key == VK_NEXT || key == VK_PRIOR || key == VK_HOME || key == VK_END)
     {
         EndEdit();
+        if (m_shaderList.right > m_shaderList.left)
+        {
+            const int limit = std::max(0, int(FilteredShaders().size()) - m_visibleShaderRows);
+            m_shaderOffset = key == VK_HOME ? 0 : key == VK_END ? limit :
+                std::clamp(m_shaderOffset + (key == VK_NEXT ? 1 : -1) * m_visibleShaderRows, 0, limit);
+            RehoverAfterScroll();
+            return;
+        }
         m_scrollY = key == VK_HOME ? 0
                     : key == VK_END
                         ? m_maxScrollY
@@ -5675,18 +5617,6 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
     if (m_keyboardIndex >= 0 && m_keyboardIndex < int(m_hitRegions.size()))
     {
         const auto h = m_hitRegions[m_keyboardIndex];
-        if (h.type == HitRegion::ShaderRows)
-        {
-            if (key == VK_LEFT || key == VK_DOWN)
-                SetShaderRows(ShaderListRows - 1);
-            else if (key == VK_RIGHT || key == VK_UP)
-                SetShaderRows(ShaderListRows + 1);
-            else if (key == VK_HOME)
-                SetShaderRows(MinShaderListRows());
-            else if (key == VK_END)
-                SetShaderRows(MaxShaderListRows());
-            return;
-        }
         if (key == VK_SPACE || key == VK_RETURN)
         {
             const auto alive = m_alive;
@@ -5760,7 +5690,6 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         {
             pThis->StopNumberRepeat();
             pThis->m_pDraggingSlider = nullptr;
-            pThis->m_draggingShaderRows = false;
             pThis->m_popupOpacityDrag = false;
             pThis->m_scrollDrag = 0;
         }

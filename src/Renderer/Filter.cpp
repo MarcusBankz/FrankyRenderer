@@ -41,7 +41,8 @@ constexpr UINT StatisticsDisplayMessage = WM_APP + 0x4b6;
 constexpr UINT RestoreShaderPopupMessage = WM_APP + 0x4b7;
 // Session intent is keyed by the player, never by a retiring renderer.
 std::mutex statisticsIntentLock;
-std::unordered_map<HWND, HWND> statisticsIntent;
+struct StatisticsSession { HWND player=nullptr; HWND video=nullptr; bool stop=false; HMODULE module=nullptr; };
+std::unordered_map<HWND, std::shared_ptr<StatisticsSession>> statisticsIntent;
 std::mutex shaderPopupIntentLock;
 struct ShaderPopupIntent { HWND popup=nullptr; HWND video=nullptr; };
 std::map<HWND, ShaderPopupIntent> shaderPopupIntent;
@@ -589,7 +590,6 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
     }
     self.preserveShaderPopup = true;
     self.CloseShaderPopup();
-    self.statisticsWindow.Close();
     self.CBaseWindow::DoneWithWindow();
     return 0;
 }
@@ -650,7 +650,6 @@ HRESULT VideoWindow::DoneWithWindow()
     {
         preserveShaderPopup = true;
         CloseShaderPopup();
-        statisticsWindow.Close();
         const auto result = CBaseWindow::DoneWithWindow();
         PostQuitMessage(0);
         return result;
@@ -811,66 +810,102 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
     return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
 }
 
+// A player session owns its own message queue, not the graph's video thread.
+DWORD WINAPI VideoWindow::StatisticsThread(void* context)
+{
+    std::shared_ptr<StatisticsSession> session;
+    {
+        std::unique_ptr<std::shared_ptr<StatisticsSession>> arg(static_cast<std::shared_ptr<StatisticsSession>*>(context));
+        session=*arg;
+    }
+    const HMODULE module=session->module;
+    {
+        DetachedStatistics ui;
+        HWND video;
+        { std::lock_guard lock(statisticsIntentLock); video=session->video; }
+        const bool opened=ui.Open(video,
+            [player=session->player](std::wstring& text,int& scale) { return ReadPlayerStatistics(player,text,scale); },
+            [] {});
+        if(opened)
+        {
+            const UINT_PTR timer=SetTimer(nullptr,0,200,nullptr);
+            MSG msg{};
+            while(timer && ui.IsOpen() && GetMessageW(&msg,nullptr,0,0)>0)
+            {
+                bool stop;
+                { std::lock_guard lock(statisticsIntentLock); stop=session->stop; }
+                if(stop || !IsWindow(session->player) || !StatisticsWindowPreferences::Detached()) break;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if(timer) KillTimer(nullptr,timer);
+            ui.Close();
+        }
+        HWND notify=nullptr;
+        {
+            std::lock_guard lock(statisticsIntentLock);
+            auto it=statisticsIntent.find(session->player);
+            if(it!=statisticsIntent.end() && it->second==session)
+            {
+                if(!session->stop && IsWindow(session->player) && StatisticsWindowPreferences::Detached()) notify=session->video;
+                statisticsIntent.erase(it);
+            }
+        }
+        if(notify && IsWindow(notify)) PostMessageW(notify,StatisticsDisplayMessage,0,0);
+    }
+    session.reset();
+    FreeLibraryAndExitThread(module,0);
+    return 0;
+}
+
+bool VideoWindow::SetPlayerStatistics(HWND player, HWND video, bool enabled)
+{
+    if(!IsWindow(player)) return false;
+    std::lock_guard lock(statisticsIntentLock);
+    auto it=statisticsIntent.find(player);
+    if(it!=statisticsIntent.end())
+    {
+        if(enabled) { it->second->video=video; return true; }
+        if(it->second->video==video) { it->second->stop=true; statisticsIntent.erase(it); }
+        return false;
+    }
+    if(!enabled) return false;
+    auto session=std::make_shared<StatisticsSession>();
+    session->player=player; session->video=video;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&StatisticsThread),&session->module)) return false;
+    auto* arg=new std::shared_ptr<StatisticsSession>(session);
+    statisticsIntent[player]=session;
+    HANDLE thread=CreateThread(nullptr,0,StatisticsThread,arg,0,nullptr);
+    if(!thread)
+    {
+        statisticsIntent.erase(player); delete arg; FreeLibrary(session->module); return false;
+    }
+    CloseHandle(thread);
+    return true;
+}
+
 void VideoWindow::RestoreStatisticsDisplay()
 {
-    if (!owner->Playing() || !StatisticsWindowPreferences::Detached()) return;
-    const HWND player = GetAncestor(GetWindowHWND(), GA_ROOT);
+    if(!owner->Playing() || !StatisticsWindowPreferences::Detached()) return;
+    const HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
     {
         std::lock_guard lock(statisticsIntentLock);
-        auto it = statisticsIntent.find(player);
-        if (it == statisticsIntent.end()) return;
-        it->second = GetWindowHWND();
+        if(statisticsIntent.find(player)==statisticsIntent.end()) return;
     }
-    if (!statisticsWindow.IsOpen()) ApplyStatisticsDisplay(true);
+    ApplyStatisticsDisplay(true);
 }
 
 void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 {
-    auto hwnd = GetWindowHWND();
-    const bool detached = enabled && StatisticsWindowPreferences::Detached();
-    statisticsPlayer = GetAncestor(hwnd, GA_ROOT);
-    {
-        std::lock_guard lock(statisticsIntentLock);
-        for (auto it=statisticsIntent.begin(); it!=statisticsIntent.end();)
-            if (!IsWindow(it->first)) it=statisticsIntent.erase(it); else ++it;
-        if (detached && IsWindow(statisticsPlayer)) statisticsIntent[statisticsPlayer]=hwnd;
-        else {
-            auto it=statisticsIntent.find(statisticsPlayer);
-            if (it!=statisticsIntent.end() && it->second==hwnd) statisticsIntent.erase(it);
-        }
-    }
-    if (detached && !statisticsWindow.IsOpen())
-    {
-        const bool opened = statisticsWindow.Open(hwnd,
-            [player=statisticsPlayer](std::wstring& text, int& scale) { return ReadPlayerStatistics(player, text, scale); },
-            [this] {
-                {
-                    std::lock_guard lock(statisticsIntentLock);
-                    auto it=statisticsIntent.find(statisticsPlayer);
-                    if (it!=statisticsIntent.end() && it->second==GetWindowHWND()) statisticsIntent.erase(it);
-                }
-                owner->backend.ShowStatistics(false);
-                owner->backend.SetStatisticsDetached(false);
-                if (WindowExists())
-                {
-                    KillTimer(GetWindowHWND(), StatisticsModeTimer);
-                    PostMessageW(GetWindowHWND(), WM_PAINT, 0, 0);
-                }
-            });
-        owner->backend.SetStatisticsDetached(opened);
-    }
-    else
-    {
-        if (!detached)
-            statisticsWindow.Close();
-        owner->backend.SetStatisticsDetached(detached && statisticsWindow.IsOpen());
-    }
+    const HWND hwnd=GetWindowHWND();
+    const bool detached=enabled && StatisticsWindowPreferences::Detached();
+    const bool opened=SetPlayerStatistics(GetAncestor(hwnd,GA_ROOT),hwnd,detached);
+    owner->backend.SetStatisticsDetached(opened);
     owner->backend.ShowStatistics(enabled);
-    if (enabled)
-        SetTimer(hwnd, StatisticsModeTimer, 500, nullptr);
-    else
-        KillTimer(hwnd, StatisticsModeTimer);
-    PostMessageW(hwnd, WM_PAINT, 0, 0);
+    if(enabled) SetTimer(hwnd,StatisticsModeTimer,500,nullptr);
+    else KillTimer(hwnd,StatisticsModeTimer);
+    PostMessageW(hwnd,WM_PAINT,0,0);
 }
 
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
@@ -884,11 +919,8 @@ INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     if (msg == WM_TIMER && w == StatisticsModeTimer)
     {
         if (!owner->backend.StatisticsVisible())
-        {
-            statisticsWindow.Close();
             KillTimer(hwnd, StatisticsModeTimer);
-        }
-        else if (StatisticsWindowPreferences::Detached() != statisticsWindow.IsOpen())
+        else if (owner->Playing())
             ApplyStatisticsDisplay(true);
         return 0;
     }
@@ -954,7 +986,6 @@ INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     }
     if (msg == WM_NCDESTROY)
     {
-        statisticsWindow.Close();
         KillTimer(hwnd, StatisticsModeTimer);
         StatisticsKey::Detach(hwnd);
         MonitorChange::Detach(hwnd);

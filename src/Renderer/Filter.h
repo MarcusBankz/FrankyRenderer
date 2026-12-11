@@ -107,8 +107,8 @@ class VideoWindow final : public CBaseControlWindow
     HRESULT prepared = E_UNEXPECTED;
     static DWORD WINAPI WindowThread(void*);
     HRESULT PrepareOnThread();
-    DetachedStatistics statisticsWindow;
-    HWND statisticsPlayer = nullptr;
+    static DWORD WINAPI StatisticsThread(void*);
+    static bool SetPlayerStatistics(HWND player, HWND video, bool enabled);
     void RestoreStatisticsDisplay();
     static bool ReadPlayerStatistics(HWND player, std::wstring& text, int& scale);
     HWND shaderPopup = nullptr, shaderHost = nullptr, shaderPlayer = nullptr;

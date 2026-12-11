@@ -2843,7 +2843,7 @@ void Direct2DHostWindow::Render()
     if (!ParameterOnly() && !isSearching && activeName == L"Shaders")
     {
         // The action row is followed immediately by fixed column headings.
-        const float columnY = currentY + 38.f;
+        const float columnY = currentY + (m_shaderOnly ? 38.f : 0.f);
         const auto header = [&](const wchar_t* label, float left, float right, bool centered)
         {
             const auto text = Tr(label);
@@ -2858,7 +2858,7 @@ void Direct2DHostWindow::Render()
         header(L"Stage",stageLeft,stageRight,true);
         header(L"Status",rowRight-53.f,rowRight-3.f,true);
         m_pRenderTarget->DrawLine(D2D1::Point2F(rowLeft,columnY+27.f),D2D1::Point2F(rowRight,columnY+27.f),m_brushBorderCard.Get());
-        currentY += 66.f;
+        currentY = columnY + 28.f;
     }
     const float viewportTop = currentY;
     const size_t fixedHitCount = m_hitRegions.size();

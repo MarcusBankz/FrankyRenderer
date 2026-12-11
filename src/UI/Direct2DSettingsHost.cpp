@@ -604,7 +604,6 @@ class Direct2DHostWindow
     // that renderer releases its window. Owning the renderer here creates a
     // cycle and can run its destructor recursively on popup close.
     ComPtr<IShaderComparison> m_ownedComparison;
-    IShaderComparison* m_comparison = nullptr;
     std::function<HRESULT(BOOL*)> m_readBypass;
     std::function<HRESULT(BOOL)> m_writeBypass;
     bool HasComparison() const { return bool(m_readBypass) && bool(m_writeBypass); }
@@ -4746,7 +4745,7 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
         else if (h.type == HitRegion::ShaderTest)
         {
             BOOL active=FALSE;
-            if(m_comparison && SUCCEEDED(m_readBypass(&active)))
+            if(HasComparison() && SUCCEEDED(m_readBypass(&active)))
                 m_writeBypass(!active);
             RefreshShaderTest();
             return;
@@ -5685,7 +5684,6 @@ HWND Direct2DSettingsHost::Create(HWND parent,
 
     pHost->m_preview = std::move(preview);
     if (!shaderOnly) pHost->m_ownedComparison = comparison;
-    pHost->m_comparison = comparison;
     pHost->m_readBypass = std::move(readBypass);
     pHost->m_writeBypass = std::move(writeBypass);
     if (comparison) {

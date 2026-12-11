@@ -37,6 +37,10 @@ constexpr UINT_PTR ModeTimer = 0x46524d44;
 constexpr UINT_PTR ShortcutMessageTimer = 0x4652534d;
 constexpr UINT_PTR StillPictureTimer = 0x46525350;
 constexpr UINT StatisticsDisplayMessage = WM_APP + 0x4b6;
+constexpr UINT RestoreShaderPopupMessage = WM_APP + 0x4b7;
+std::mutex shaderPopupIntentLock;
+struct ShaderPopupIntent { HWND popup=nullptr; HWND video=nullptr; };
+std::map<HWND, ShaderPopupIntent> shaderPopupIntent;
 constexpr UINT_PTR StatisticsModeTimer = 0x46525354;
 // A repaint during playback waits this long for the next frame.
 constexpr uint64_t StillPictureMs = 250;
@@ -579,6 +583,7 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
             DispatchMessageW(&message);
         }
     }
+    self.preserveShaderPopup = true;
     self.CloseShaderPopup();
     self.statisticsWindow.Close();
     self.CBaseWindow::DoneWithWindow();
@@ -639,6 +644,7 @@ HRESULT VideoWindow::DoneWithWindow()
         return CBaseWindow::DoneWithWindow();
     if (GetCurrentThreadId() == threadId)
     {
+        preserveShaderPopup = true;
         CloseShaderPopup();
         statisticsWindow.Close();
         const auto result = CBaseWindow::DoneWithWindow();
@@ -836,6 +842,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
+    if(msg==RestoreShaderPopupMessage) { RestoreShaderPopup(); return 0; }
     if (msg == StatisticsDisplayMessage)
     {
         ApplyStatisticsDisplay(w != 0);
@@ -1461,7 +1468,9 @@ HRESULT Renderer::PrepareWindow()
     if (FAILED(hr))
         return hr;
     StatisticsKey::Attach(window->GetWindowHWND());
-    return backend.SetWindow(window->GetWindowHWND());
+    const auto result=backend.SetWindow(window->GetWindowHWND());
+    if(SUCCEEDED(result)) PostMessageW(window->GetWindowHWND(),RestoreShaderPopupMessage,0,0);
+    return result;
 }
 
 HRESULT Renderer::CompleteConnect(IPin* pin)
@@ -3035,6 +3044,20 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
     {
+        HWND replacement=nullptr;
+        {
+            std::lock_guard lock(shaderPopupIntentLock);
+            auto at=shaderPopupIntent.find(self->shaderPlayer);
+            if(at!=shaderPopupIntent.end() && at->second.popup==hwnd)
+            {
+                if(self->preserveShaderPopup && IsWindow(self->shaderPlayer))
+                {
+                    at->second.popup=nullptr;
+                    if(at->second.video!=self->GetWindowHWND()) replacement=at->second.video;
+                }
+                else shaderPopupIntent.erase(at);
+            }
+        }
         KillTimer(hwnd,1);
         RECT r{}; GetWindowRect(hwnd,&r);
         StatisticsWindowPreferences::Write(L"PopupShaderX",DWORD(r.left));
@@ -3043,14 +3066,31 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         StatisticsWindowPreferences::Write(L"PopupShaderHeight",DWORD(r.bottom-r.top));
         if(self->shaderHost) Direct2DSettingsHost::Destroy(self->shaderHost);
         self->shaderHost=nullptr; self->shaderDraft.reset();
+        if(replacement && IsWindow(replacement)) PostMessageW(replacement,RestoreShaderPopupMessage,0,0);
         return 0;
     }
     case WM_NCDESTROY:
         self->shaderPopup=nullptr;
+        self->shaderPlayer=nullptr;
+        self->preserveShaderPopup=false;
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
         break;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
+void VideoWindow::RestoreShaderPopup()
+{
+    if(shaderPopup && IsWindow(shaderPopup)) return;
+    HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
+    {
+        std::lock_guard lock(shaderPopupIntentLock);
+        auto at=shaderPopupIntent.find(player);
+        if(at==shaderPopupIntent.end()) return;
+        at->second.video=GetWindowHWND();
+        if(IsWindow(at->second.popup)) return;
+    }
+    ToggleShaderPopup();
 }
 
 void VideoWindow::ToggleShaderPopup()
@@ -3066,6 +3106,20 @@ void VideoWindow::ToggleShaderPopup()
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     RegisterClassExW(&wc);
     HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
+    if(!IsWindow(player)) return;
+    {
+        std::lock_guard lock(shaderPopupIntentLock);
+        for(auto it=shaderPopupIntent.begin();it!=shaderPopupIntent.end();)
+            if(!IsWindow(it->first)) it=shaderPopupIntent.erase(it); else ++it;
+        auto at=shaderPopupIntent.find(player);
+        if(at!=shaderPopupIntent.end() && IsWindow(at->second.popup))
+        {
+            PostMessageW(at->second.popup,WM_CLOSE,0,0);
+            return;
+        }
+    }
+    shaderPlayer=player;
+    preserveShaderPopup=false;
     RECT r{};
     GetWindowRect(player,&r);
     const int dpi=GetDpiForWindow(player);
@@ -3090,6 +3144,10 @@ void VideoWindow::ToggleShaderPopup()
             return owner->SetSettings(&current);
         },false,owner,true);
     if(!shaderHost) { CloseShaderPopup(); return; }
+    {
+        std::lock_guard lock(shaderPopupIntentLock);
+        shaderPopupIntent[player]={popup,GetWindowHWND()};
+    }
     SetTimer(popup,1,300,nullptr);
     const int opacity=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
     SetLayeredWindowAttributes(popup,0,BYTE(MulDiv(opacity,255,100)),LWA_ALPHA);

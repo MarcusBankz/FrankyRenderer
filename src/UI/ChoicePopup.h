@@ -16,6 +16,8 @@ class ChoicePopup
 {
   public:
     std::vector<std::wstring> labels, descriptions, hoverHelp;
+    // Optional leading external-window glyph; ordinary choices retain their check column.
+    int externalWindowRow = -1;
     HWND tooltip = nullptr;
     int hoverIndex = -1;
     void HideHelp()
@@ -145,7 +147,29 @@ class ChoicePopup
             else
                 DrawTextW(
                     dc, labels[index].c_str(), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-            if (isChecked ? isChecked(index) : index == selected)
+            if (index == externalWindowRow)
+            {
+                const int unit = std::max(1, checkWidth / 16);
+                const int x = rect.left + checkWidth / 2, y = (rect.top + rect.bottom) / 2;
+                const auto pen = CreatePen(PS_SOLID, unit, MenuColorRef(palette.textMain));
+                if (pen)
+                {
+                    const auto oldPen = SelectObject(dc, pen);
+                    MoveToEx(dc, x + 2*unit, y + unit, nullptr);
+                    LineTo(dc, x + 2*unit, y + 4*unit);
+                    LineTo(dc, x - 5*unit, y + 4*unit);
+                    LineTo(dc, x - 5*unit, y - 3*unit);
+                    LineTo(dc, x - 2*unit, y - 3*unit);
+                    MoveToEx(dc, x - unit, y + unit, nullptr);
+                    LineTo(dc, x + 5*unit, y - 5*unit);
+                    MoveToEx(dc, x + unit, y - 5*unit, nullptr);
+                    LineTo(dc, x + 5*unit, y - 5*unit);
+                    LineTo(dc, x + 5*unit, y - unit);
+                    SelectObject(dc, oldPen);
+                    DeleteObject(pen);
+                }
+            }
+            else if (isChecked ? isChecked(index) : index == selected)
             {
                 rect.right = rect.left + checkWidth;
                 DrawTextW(dc, L"✓", 1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER);

@@ -2484,8 +2484,13 @@ void Direct2DHostWindow::Render()
         // Anchor the track to the translated label; only shrink it when the
         // window is too narrow for its normal width and numeric value.
         const float labelLeft = contentX + 18.f;
-        const float availableRight = m_shaderOnly ? resetLeft-10.f : contentX + contentW - 16.f;
         const float labelWidth = std::ceil(TextWidth(rowsLabel,m_fmtNav.Get(),2000.f,150.f,true));
+        // Keep the full label and a usable track even with long translations.
+        // When the action strip cannot accommodate both groups, put the row
+        // count immediately below it instead of clipping or overlapping.
+        const bool separateRows = m_shaderOnly && resetLeft-10.f < labelLeft+labelWidth+20.f+72.f+44.f;
+        if (separateRows) currentY += 38.f;
+        const float availableRight = m_shaderOnly && !separateRows ? resetLeft-10.f : contentX + contentW - 16.f;
         const float trackLeft = std::min(availableRight - 65.f, labelLeft + labelWidth + 20.f);
         const float trackRight = std::min(trackLeft + 160.f, availableRight - 44.f);
         const float right = trackRight + 44.f;

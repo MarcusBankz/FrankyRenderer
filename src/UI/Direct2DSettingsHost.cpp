@@ -363,6 +363,29 @@ static bool SearchShows(const D2DControl& control, const D2DCard& card, const D2
     return ControlMatches(control, card, page, query);
 }
 
+// Merge only parameter slots changed by a particular editor. The enable flag
+// and chain order belong to the shader list, not to this parameter delta.
+// Keeping the override bit as well as the value preserves Reset semantics.
+static bool MergeShaderParameterDelta(PlaceboSettings& target, const PlaceboSettings& before,
+                                      const PlaceboSettings& after, int id)
+{
+    auto& dst = target.userShaders.shaders[id];
+    const auto& old = before.userShaders.shaders[id];
+    const auto& next = after.userShaders.shaders[id];
+    bool changed = false;
+    for (int i = 0; i < ShaderCatalog[id].count && i < 32; ++i)
+    {
+        const auto bit = 1u << i;
+        if (((old.overrides ^ next.overrides) & bit) || old.values[i] != next.values[i])
+        {
+            dst.overrides = (dst.overrides & ~bit) | (next.overrides & bit);
+            dst.values[i] = next.values[i];
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 class Direct2DHostWindow
 {
   public:
@@ -1380,14 +1403,19 @@ class Direct2DHostWindow
         const auto playing = ContentProfiles::PlayingProfile();
         m_selection = playing.empty() ? ContentProfiles::DefaultName : playing;
         m_editing = EditTarget();
-        if (!m_editing.empty())
+        if (ParameterOnly())
+        {
+            m_editing.clear();
+            m_selection = ContentProfiles::DefaultName;
+        }
+        else if (!m_editing.empty())
             LoadEditTarget();
         ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderRows", L"PopupShaderRows"), 15), 1UL, 128UL));
         m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), 0)));
         m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), 0)));
         m_shaderStages = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), 0) & 255;
         m_shaderCategories = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderCategories", L"PopupShaderCategories"), 0) & ((1UL << std::size(CategoryFilters)) - 1);
-        if (m_shaderOnly)
+        if (m_shaderOnly && !ParameterOnly())
         {
             m_popupOpacity = int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
             m_popupPinned = StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)!=0;
@@ -5760,7 +5788,7 @@ void Direct2DSettingsHost::Resize(HWND hwnd, const RECT& bounds)
 
 void Direct2DHostWindow::RefreshShaders(const PlaceboSettings& next)
 {
-    if (!m_shaderOnly || m_pending || m_edit || GetCapture()==m_hwnd) return;
+    if (!m_shaderOnly || ParameterOnly() || m_pending || m_edit || GetCapture()==m_hwnd) return;
     const auto playing = ContentProfiles::PlayingProfile();
     const auto selection = playing.empty() ? ContentProfiles::DefaultName : playing;
     auto view = next;

@@ -39,6 +39,9 @@ constexpr UINT_PTR ShortcutMessageTimer = 0x4652534d;
 constexpr UINT_PTR StillPictureTimer = 0x46525350;
 constexpr UINT StatisticsDisplayMessage = WM_APP + 0x4b6;
 constexpr UINT RestoreShaderPopupMessage = WM_APP + 0x4b7;
+// Session intent is keyed by the player, never by a retiring renderer.
+std::mutex statisticsIntentLock;
+std::unordered_map<HWND, HWND> statisticsIntent;
 std::mutex shaderPopupIntentLock;
 struct ShaderPopupIntent { HWND popup=nullptr; HWND video=nullptr; };
 std::map<HWND, ShaderPopupIntent> shaderPopupIntent;
@@ -808,15 +811,44 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
     return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
 }
 
+void VideoWindow::RestoreStatisticsDisplay()
+{
+    if (!owner->Playing() || !StatisticsWindowPreferences::Detached()) return;
+    const HWND player = GetAncestor(GetWindowHWND(), GA_ROOT);
+    {
+        std::lock_guard lock(statisticsIntentLock);
+        auto it = statisticsIntent.find(player);
+        if (it == statisticsIntent.end()) return;
+        it->second = GetWindowHWND();
+    }
+    if (!statisticsWindow.IsOpen()) ApplyStatisticsDisplay(true);
+}
+
 void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 {
     auto hwnd = GetWindowHWND();
     const bool detached = enabled && StatisticsWindowPreferences::Detached();
+    statisticsPlayer = GetAncestor(hwnd, GA_ROOT);
+    {
+        std::lock_guard lock(statisticsIntentLock);
+        for (auto it=statisticsIntent.begin(); it!=statisticsIntent.end();)
+            if (!IsWindow(it->first)) it=statisticsIntent.erase(it); else ++it;
+        if (detached && IsWindow(statisticsPlayer)) statisticsIntent[statisticsPlayer]=hwnd;
+        else {
+            auto it=statisticsIntent.find(statisticsPlayer);
+            if (it!=statisticsIntent.end() && it->second==hwnd) statisticsIntent.erase(it);
+        }
+    }
     if (detached && !statisticsWindow.IsOpen())
     {
         const bool opened = statisticsWindow.Open(hwnd,
             [this](std::wstring& text, int& scale) { return owner->backend.TryStatisticsSnapshot(text, scale); },
             [this] {
+                {
+                    std::lock_guard lock(statisticsIntentLock);
+                    auto it=statisticsIntent.find(statisticsPlayer);
+                    if (it!=statisticsIntent.end() && it->second==GetWindowHWND()) statisticsIntent.erase(it);
+                }
                 owner->backend.ShowStatistics(false);
                 owner->backend.SetStatisticsDetached(false);
                 if (WindowExists())
@@ -843,7 +875,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
-    if(msg==RestoreShaderPopupMessage) { RestoreShaderPopup(); return 0; }
+    if(msg==RestoreShaderPopupMessage) { RestoreShaderPopup(); RestoreStatisticsDisplay(); return 0; }
     if (msg == StatisticsDisplayMessage)
     {
         ApplyStatisticsDisplay(w != 0);

@@ -108,6 +108,8 @@ class VideoWindow final : public CBaseControlWindow
     static DWORD WINAPI WindowThread(void*);
     HRESULT PrepareOnThread();
     DetachedStatistics statisticsWindow;
+    HWND statisticsPlayer = nullptr;
+    void RestoreStatisticsDisplay();
     HWND shaderPopup = nullptr, shaderHost = nullptr, shaderPlayer = nullptr;
     bool preserveShaderPopup = false;
     void RestoreShaderPopup();

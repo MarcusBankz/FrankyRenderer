@@ -1420,7 +1420,6 @@ class Direct2DHostWindow
         }
         else if (!m_editing.empty())
             LoadEditTarget();
-        ShaderListRows = int(std::clamp(StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderRows", L"PopupShaderRows"), 15), 1UL, 128UL));
         m_shaderSort = int(std::min(5UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), 0)));
         m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), 0)));
         m_shaderStages = StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), 0) & 255;
@@ -2609,12 +2608,13 @@ void Direct2DHostWindow::Render()
             {
                 const float available = resetLeft - contentX - 8.f;
                 if (!m_shaderOnly && available < 125.f) currentY += 38.f;
-                const float searchX = contentX + popupTitleWidth;
-                const float width = m_shaderOnly ? std::min(230.f,std::max(60.f,contentW-popupTitleWidth-220.f))
+                const float searchY = currentY + (m_shaderOnly ? 42.f : 0.f);
+                const float searchX = contentX + (m_shaderOnly ? 0.f : popupTitleWidth);
+                const float width = m_shaderOnly ? std::max(60.f, std::min(260.f, available - 38.f))
                     : std::min(260.f, std::max(60.f, (available < 125.f ? contentW : available) - 38.f));
-                m_shaderSearchBox = D2D1::RectF(searchX, currentY, searchX + width, currentY + 30.f);
+                m_shaderSearchBox = D2D1::RectF(searchX, searchY, searchX + width, searchY + 30.f);
                 DrawSearchBox(m_shaderSearchBox, true);
-                const auto filter = D2D1::RectF(m_shaderSearchBox.right + 6, currentY, m_shaderSearchBox.right + 36, currentY + 30);
+                const auto filter = D2D1::RectF(m_shaderSearchBox.right + 6, searchY, m_shaderSearchBox.right + 36, searchY + 30);
                 const bool active = m_shaderSort || m_shaderStatus || m_shaderStages || m_shaderCategories;
                 m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(filter, 6, 6), active ? m_brushActiveBg.Get() : m_brushInputBg.Get());
                 auto brush = active ? m_brushAccent.Get() : m_brushTextMuted.Get();
@@ -2649,7 +2649,7 @@ void Direct2DHostWindow::Render()
                     add(HitRegion::PopupOpacity,D2D1::RectF(right-190,currentY,right-106,currentY+30));
                     add(HitRegion::PopupPin,pin); add(HitRegion::PopupClose,close);
                     add(HitRegion::PopupDrag,titleRect);
-                    if(filter.right<right-190) add(HitRegion::PopupDrag,D2D1::RectF(filter.right,currentY,right-190,currentY+30));
+                    if(contentX+popupTitleWidth<right-190) add(HitRegion::PopupDrag,D2D1::RectF(contentX+popupTitleWidth,currentY,right-190,currentY+30));
                     currentY += 42.f;
                 }
             }
@@ -2866,53 +2866,7 @@ void Direct2DHostWindow::Render()
         std::max(categoryLeft+ellipsisWidth,2.f*categoryCenter-categoryLeft));
     if (!ParameterOnly() && !isSearching && activeName == L"Shaders")
     {
-        ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
-        // This slider changes the settings window only, not the renderer.
-        const auto rowsLabel = Tr(L"Visible Shader Rows");
-        // Anchor the track to the translated label; only shrink it when the
-        // window is too narrow for its normal width and numeric value.
-        const float labelLeft = contentX + 18.f;
-        const float labelWidth = std::ceil(TextWidth(rowsLabel,m_fmtNav.Get(),2000.f,150.f,true));
-        // Keep the full label and a usable track even with long translations.
-        // When the action strip cannot accommodate both groups, put the row
-        // count immediately below it instead of clipping or overlapping.
-        const bool separateRows = m_shaderOnly && resetLeft-10.f < labelLeft+labelWidth+20.f+72.f+44.f;
-        if (separateRows) currentY += 38.f;
-        const float availableRight = m_shaderOnly && !separateRows ? resetLeft-10.f : contentX + contentW - 16.f;
-        const float trackLeft = std::min(availableRight - 65.f, labelLeft + labelWidth + 20.f);
-        const float trackRight = std::min(trackLeft + 160.f, availableRight - 44.f);
-        const float right = trackRight + 44.f;
-        const float middle = currentY + 19.f;
-        m_pRenderTarget->DrawText(rowsLabel.c_str(),
-                                  UINT32(rowsLabel.size()),
-                                  m_fmtNav.Get(),
-                                  D2D1::RectF(contentX + 18.f, currentY + 10.f, trackLeft - 10.f, currentY + 34.f),
-                                  m_brushTextMain.Get());
-        const float fraction = float(ShaderListRows - MinShaderListRows()) / std::max(1, MaxShaderListRows() - MinShaderListRows());
-        const float thumbX = trackLeft + fraction * (trackRight - trackLeft);
-        const auto track = D2D1::RectF(trackLeft, middle - 2.f, trackRight, middle + 2.f);
-        m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(track, 2.f, 2.f), m_brushSliderTrack.Get());
-        if (thumbX > trackLeft)
-            m_pRenderTarget->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trackLeft, middle - 2.f, thumbX, middle + 2.f), 2.f, 2.f),
-                m_brushSliderFill.Get());
-        m_pRenderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, middle), 7.f, 7.f),
-                                      m_brushSliderThumb.Get());
-        const auto rowsText = std::to_wstring(ShaderListRows);
-        m_pRenderTarget->DrawText(rowsText.c_str(),
-                                  UINT32(rowsText.size()),
-                                  m_fmtValue.Get(),
-                                  D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f),
-                                  m_brushTextMain.Get());
-        HitRegion rowsHit;
-        rowsHit.type = HitRegion::ShaderRows;
-        rowsHit.rect = D2D1::RectF(trackLeft - 8.f, currentY + 4.f, trackRight + 8.f, currentY + 34.f);
-        rowsHit.trackRect = track;
-        m_hitRegions.push_back(rowsHit);
-        HitRegion rowsValue;
-        rowsValue.type = HitRegion::ShaderRowsValue;
-        rowsValue.rect = D2D1::RectF(right - 36.f, currentY + 4.f, right, currentY + 34.f);
-        m_hitRegions.push_back(rowsValue);
+        // The action row is followed immediately by fixed column headings.
         const float columnY = currentY + 38.f;
         const auto header = [&](const wchar_t* label, float left, float right, bool centered)
         {
@@ -2944,12 +2898,15 @@ void Direct2DHostWindow::Render()
     m_shaderList = {};
     if (!ParameterOnly() && !isSearching && m_pages[m_activePage].name == L"Shaders")
     {
-        ShaderListRows = std::clamp(ShaderListRows, MinShaderListRows(), MaxShaderListRows());
+        // Fit complete rows to the remaining viewport, not a persisted row limit.
+        m_scrollY = 0.f;
+        currentY = viewportTop;
+        ShaderListRows = std::max(1, int(std::floor((size.height - currentY - 30.f) / 32.f)));
         const auto shaderList = FilteredShaders();
         const int shownRows = std::min(ShaderListRows, int(shaderList.size()));
         const int layoutRows = std::max(1, shownRows);
         m_shaderList = D2D1::RectF(
-            contentX, currentY, contentX + contentW, currentY + 18 + layoutRows * 32);
+            contentX, currentY, contentX + contentW, std::max(currentY + 18 + layoutRows * 32, size.height - 8.f));
         m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_shaderList, 8, 8), m_brushBgCard.Get());
 
         m_shaderOffset = std::clamp(m_shaderOffset, 0, std::max(0, int(shaderList.size()) - shownRows));
@@ -3045,7 +3002,7 @@ void Direct2DHostWindow::Render()
         DrawScrollbar(
             D2D1::RectF(contentX + contentW - 14, currentY + 6, contentX + contentW - 4, currentY + 6 + layoutRows * 32),
             float(m_shaderOffset), float(shaderList.size()), float(shownRows), -2);
-        currentY += 30 + layoutRows * 32;
+        currentY = std::max(currentY + 30 + layoutRows * 32, size.height);
         m_shaderList.top = std::max(m_shaderList.top, viewportTop);
         m_shaderList.bottom = std::min(m_shaderList.bottom, size.height);
     }

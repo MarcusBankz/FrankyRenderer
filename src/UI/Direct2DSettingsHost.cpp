@@ -368,7 +368,7 @@ static bool SearchShows(const D2DControl& control, const D2DCard& card, const D2
 // and chain order belong to the shader list, not to this parameter delta.
 // Keeping the override bit as well as the value preserves Reset semantics.
 static bool MergeShaderParameterDelta(PlaceboSettings& target, const PlaceboSettings& before,
-                                      const PlaceboSettings& after, int id)
+                                      const PlaceboSettings& after, int id, bool conditional = false)
 {
     auto& dst = target.userShaders.shaders[id];
     const auto& old = before.userShaders.shaders[id];
@@ -379,6 +379,8 @@ static bool MergeShaderParameterDelta(PlaceboSettings& target, const PlaceboSett
         const auto bit = 1u << i;
         if (((old.overrides ^ next.overrides) & bit) || old.values[i] != next.values[i])
         {
+            if (conditional && (((dst.overrides ^ old.overrides) & bit) || dst.values[i] != old.values[i]))
+                continue;
             dst.overrides = (dst.overrides & ~bit) | (next.overrides & bit);
             dst.values[i] = next.values[i];
             changed = true;
@@ -1669,7 +1671,8 @@ struct ShaderParameterFrame
     std::shared_ptr<bool> sourceAlive;
     int id = -1;
     HWND host = nullptr, ok = nullptr, cancel = nullptr;
-    PlaceboSettings opening, draft, last;
+    PlaceboSettings opening, draft, last, previewBase;
+    unsigned touched = 0;
     std::wstring selection, editing, display;
     int palette = -1;
     bool owned = false;
@@ -1717,6 +1720,39 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
         if (wp == 1)
         {
             if (!f->Valid()) { DestroyWindow(hwnd); return 0; }
+            auto* child = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(f->host,GWLP_USERDATA));
+            if (child && !child->m_pending && !child->m_edit && GetCapture()!=f->host)
+            {
+                const auto& current = *f->source->m_pSettings;
+                auto& baseline = f->opening.userShaders.shaders[f->id];
+                const auto& now = current.userShaders.shaders[f->id];
+                for (int i=0; i<ShaderCatalog[f->id].count && i<32; ++i)
+                {
+                    const unsigned bit=1u<<i;
+                    if (!(f->touched & bit))
+                    {
+                        baseline.overrides=(baseline.overrides & ~bit)|(now.overrides & bit);
+                        baseline.values[i]=now.values[i];
+                    }
+                }
+                if (memcmp(&f->draft,&current,sizeof(PlaceboSettings)))
+                {
+                    f->draft = f->previewBase = current;
+                    child->m_base = child->m_accepted = child->m_applied = current;
+                    // Preserve last values of edited slots for conditional Cancel.
+                    auto& last = f->last.userShaders.shaders[f->id];
+                    for (int i=0;i<ShaderCatalog[f->id].count && i<32;++i)
+                    {
+                        const unsigned bit=1u<<i;
+                        if (!(f->touched & bit))
+                        {
+                            last.overrides=(last.overrides & ~bit)|(now.overrides & bit);
+                            last.values[i]=now.values[i];
+                        }
+                    }
+                    InvalidateRect(f->host,nullptr,FALSE);
+                }
+            }
             if (f->palette != g_menuPaletteVersion)
             {
                 f->palette = g_menuPaletteVersion;
@@ -1739,7 +1775,7 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
         {
             auto* child = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(f->host,GWLP_USERDATA));
             if (child) { child->EndEdit(); if (child->m_pending) child->Preview(); }
-            if (LOWORD(wp) == IDCANCEL && MergeShaderParameterDelta(*f->source->m_pSettings,f->last,f->opening,f->id))
+            if (LOWORD(wp) == IDCANCEL && MergeShaderParameterDelta(*f->source->m_pSettings,f->last,f->opening,f->id,true))
                 f->source->Changed();
         }
         DestroyWindow(hwnd); return 0;
@@ -1771,7 +1807,7 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     if (m_pending) Preview();
     auto frame = std::make_unique<ShaderParameterFrame>();
     frame->source = this; frame->sourceAlive = m_alive; frame->id = id;
-    frame->opening = frame->draft = frame->last = *m_pSettings;
+    frame->opening = frame->draft = frame->last = frame->previewBase = *m_pSettings;
     frame->selection = m_selection; frame->editing = m_editing; frame->display = m_base.displayProfile;
     const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(m_hwnd,GWLP_HINSTANCE));
     WNDCLASSW wc = {}; wc.hInstance = module; wc.lpfnWndProc = ParameterFrameProc;
@@ -1792,8 +1828,16 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     child->m_preview = [f](const PlaceboSettings& next) -> HRESULT
     {
         if (!f->Valid()) return E_FAIL;
-        if (MergeShaderParameterDelta(*f->source->m_pSettings,f->last,next,f->id)) f->source->Changed();
-        f->last = next;
+        const auto& before=f->previewBase.userShaders.shaders[f->id];
+        const auto& after=next.userShaders.shaders[f->id];
+        for (int i=0;i<ShaderCatalog[f->id].count && i<32;++i)
+        {
+            const unsigned bit=1u<<i;
+            if (((before.overrides^after.overrides)&bit)||before.values[i]!=after.values[i]) f->touched|=bit;
+        }
+        if (MergeShaderParameterDelta(*f->source->m_pSettings,f->previewBase,next,f->id)) f->source->Changed();
+        MergeShaderParameterDelta(f->last,f->previewBase,next,f->id);
+        f->previewBase=next;
         return S_OK;
     };
     f->host = CreateWindowExW(0,L"FrankyDirect2DSettingsHost",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,

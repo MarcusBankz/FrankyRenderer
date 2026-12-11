@@ -45,8 +45,6 @@ std::mutex statisticsIntentLock;
 struct StatisticsSession { HWND player=nullptr; HWND video=nullptr; bool stop=false; HMODULE module=nullptr; };
 std::unordered_map<HWND, std::shared_ptr<StatisticsSession>> statisticsIntent;
 std::mutex shaderPopupIntentLock;
-struct ShaderPopupIntent { HWND popup=nullptr; HWND video=nullptr; };
-std::map<HWND, ShaderPopupIntent> shaderPopupIntent;
 constexpr UINT_PTR StatisticsModeTimer = 0x46525354;
 // A repaint during playback waits this long for the next frame.
 constexpr uint64_t StillPictureMs = 250;
@@ -573,24 +571,10 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
         {
-            // The player hook does not run on this separate window thread.
-            // Permit only the pop-out's own toggle while its controls have focus.
-            if (self.shaderPopup && GetAncestor(message.hwnd,GA_ROOT)==self.shaderPopup &&
-                (message.message==WM_KEYDOWN || message.message==WM_SYSKEYDOWN) &&
-                !(message.lParam & (1LL<<30)) &&
-                StatisticsKey::ActionFor(message.message,message.wParam,
-                    !!(GetKeyState(VK_CONTROL)&0x8000),!!(GetKeyState(VK_MENU)&0x8000),
-                    !!(GetKeyState(VK_SHIFT)&0x8000))==int(Shortcuts::Action::ShaderPopup))
-            {
-                self.CloseShaderPopup();
-                continue;
-            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
-    self.preserveShaderPopup = true;
-    self.CloseShaderPopup();
     self.CBaseWindow::DoneWithWindow();
     return 0;
 }
@@ -649,8 +633,6 @@ HRESULT VideoWindow::DoneWithWindow()
         return CBaseWindow::DoneWithWindow();
     if (GetCurrentThreadId() == threadId)
     {
-        preserveShaderPopup = true;
-        CloseShaderPopup();
         const auto result = CBaseWindow::DoneWithWindow();
         PostQuitMessage(0);
         return result;
@@ -912,7 +894,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
 
 INT_PTR VideoWindow::OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
-    if(msg==RestoreShaderPopupMessage) { RestoreShaderPopup(); RestoreStatisticsDisplay(); return 0; }
+    if(msg==RestoreShaderPopupMessage) { RestoreStatisticsDisplay(); return 0; }
     if (msg == StatisticsSessionClosedMessage)
     {
         bool exists;
@@ -1234,6 +1216,21 @@ namespace LiveRenderers
 std::recursive_mutex lock;
 std::vector<Renderer*> all;
 } // namespace LiveRenderers
+
+HRESULT VideoWindow::WithPlayerRenderer(HWND player,const std::function<HRESULT(Renderer&)>& action)
+{
+    if(!IsWindow(player)) return VFW_E_WRONG_STATE;
+    std::unique_lock lock(LiveRenderers::lock,std::try_to_lock);
+    if(!lock.owns_lock()) return VFW_E_WRONG_STATE;
+    for(auto it=LiveRenderers::all.rbegin();it!=LiveRenderers::all.rend();++it)
+    {
+        auto* renderer=*it;
+        if(!renderer->Playing() || !renderer->window) continue;
+        const HWND video=renderer->window->GetWindowHWND();
+        if(video && GetAncestor(video,GA_ROOT)==player) return action(*renderer);
+    }
+    return VFW_E_WRONG_STATE;
+}
 
 // Resolve the active graph at each snapshot rather than retaining a renderer
 // in the detached UI. The live registry lock protects the backend lifetime.
@@ -3086,21 +3083,22 @@ STDMETHODIMP Renderer::SetShaderBypass(BOOL value)
     return hr;
 }
 
-void VideoWindow::CloseShaderPopup()
+struct VideoWindow::ShaderSession
 {
-    if (shaderPopup && IsWindow(shaderPopup))
-    {
-        if (!preserveShaderPopup && shaderHost) SendMessageW(shaderHost,WM_APP+301,0,0);
-        DestroyWindow(shaderPopup);
-    }
-}
+    HWND shaderPlayer=nullptr, shaderPopup=nullptr, shaderHost=nullptr;
+    bool stop=false;
+    HMODULE module=nullptr;
+    std::unique_ptr<PlaceboSettings> shaderDraft;
+    static std::map<HWND,std::shared_ptr<ShaderSession>> sessions;
+};
+std::map<HWND,std::shared_ptr<VideoWindow::ShaderSession>> VideoWindow::ShaderSession::sessions;
 
 LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    auto* self = reinterpret_cast<VideoWindow*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    auto* self = reinterpret_cast<ShaderSession*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (msg == WM_NCCREATE)
     {
-        self = static_cast<VideoWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        self = static_cast<ShaderSession*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
         self->shaderPopup = hwnd;
     }
@@ -3154,27 +3152,14 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         if(wp==1 && self->shaderHost)
         {
             PlaceboSettings next;
-            if(SUCCEEDED(self->owner->GetSettings(&next))) Direct2DSettingsHost::RefreshShaders(self->shaderHost,next);
+            if(SUCCEEDED(WithPlayerRenderer(self->shaderPlayer,[&](Renderer& renderer){ return renderer.GetSettings(&next); }))) Direct2DSettingsHost::RefreshShaders(self->shaderHost,next);
         }
         return 0;
     case WM_CLOSE:
-        self->CloseShaderPopup(); return 0;
+        if(self->shaderHost) SendMessageW(self->shaderHost,WM_APP+301,0,0);
+        DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
     {
-        HWND replacement=nullptr;
-        {
-            std::lock_guard lock(shaderPopupIntentLock);
-            auto at=shaderPopupIntent.find(self->shaderPlayer);
-            if(at!=shaderPopupIntent.end() && at->second.popup==hwnd)
-            {
-                if(self->preserveShaderPopup && IsWindow(self->shaderPlayer))
-                {
-                    at->second.popup=nullptr;
-                    if(at->second.video!=self->GetWindowHWND()) replacement=at->second.video;
-                }
-                else shaderPopupIntent.erase(at);
-            }
-        }
         KillTimer(hwnd,1);
         RECT r{}; GetWindowRect(hwnd,&r);
         StatisticsWindowPreferences::Write(L"PopupShaderX",DWORD(r.left));
@@ -3184,61 +3169,32 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         const HWND host=std::exchange(self->shaderHost,nullptr);
         if(host) Direct2DSettingsHost::Destroy(host);
         self->shaderDraft.reset();
-        if(replacement && IsWindow(replacement)) PostMessageW(replacement,RestoreShaderPopupMessage,0,0);
         return 0;
     }
     case WM_NCDESTROY:
         self->shaderPopup=nullptr;
-        self->shaderPlayer=nullptr;
-        self->preserveShaderPopup=false;
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
         break;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
 
-void VideoWindow::RestoreShaderPopup()
+DWORD WINAPI VideoWindow::ShaderThread(void* context)
 {
-    if(shaderPopup && IsWindow(shaderPopup)) return;
-    if(!owner->Playing()) return;
-    HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
+    std::shared_ptr<ShaderSession> session;
     {
-        std::lock_guard lock(shaderPopupIntentLock);
-        auto at=shaderPopupIntent.find(player);
-        if(at==shaderPopupIntent.end()) return;
-        at->second.video=GetWindowHWND();
-        if(IsWindow(at->second.popup)) return;
+        std::unique_ptr<std::shared_ptr<ShaderSession>> arg(static_cast<std::shared_ptr<ShaderSession>*>(context));
+        session=*arg;
     }
-    ToggleShaderPopup();
-}
-
-void VideoWindow::ToggleShaderPopup()
-{
-    if(shaderPopup && IsWindow(shaderPopup)) { CloseShaderPopup(); return; }
-    auto draft=std::make_unique<PlaceboSettings>();
-    if(FAILED(owner->GetSettings(draft.get()))) return;
-    HMODULE module=nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&ShaderPopupProc),&module);
-    WNDCLASSEXW wc={sizeof(wc)};
-    wc.lpfnWndProc=ShaderPopupProc; wc.hInstance=module; wc.lpszClassName=L"FrankyShaderPopup";
-    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-    RegisterClassExW(&wc);
-    HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
-    if(!IsWindow(player)) return;
-    {
-        std::lock_guard lock(shaderPopupIntentLock);
-        for(auto it=shaderPopupIntent.begin();it!=shaderPopupIntent.end();)
-            if(!IsWindow(it->first)) it=shaderPopupIntent.erase(it); else ++it;
-        auto at=shaderPopupIntent.find(player);
-        if(at!=shaderPopupIntent.end() && IsWindow(at->second.popup))
-        {
-            PostMessageW(at->second.popup,WM_CLOSE,0,0);
-            return;
-        }
-    }
-    shaderPlayer=player;
-    preserveShaderPopup=false;
+    const HMODULE module=session->module;
+    const HWND player=session->shaderPlayer;
+    [&] {
+        auto draft=std::make_unique<PlaceboSettings>();
+        if(FAILED(WithPlayerRenderer(player,[&](Renderer& renderer){return renderer.GetSettings(draft.get());}))) return;
+        WNDCLASSEXW wc={sizeof(wc)};
+        wc.lpfnWndProc=ShaderPopupProc; wc.hInstance=module; wc.lpszClassName=L"FrankyShaderPopup";
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        RegisterClassExW(&wc);
     RECT r{};
     GetWindowRect(player,&r);
     const int dpi=GetDpiForWindow(player);
@@ -3248,31 +3204,77 @@ void VideoWindow::ToggleShaderPopup()
     int y=int(StatisticsWindowPreferences::Read(L"PopupShaderY",DWORD(r.top+40)));
     RECT position={x,y,x+w,y+h};
     if(!MonitorFromRect(&position,MONITOR_DEFAULTTONULL)) { x=r.left+40; y=r.top+40; }
-    shaderDraft=std::move(draft);
+    session->shaderDraft=std::move(draft);
     HWND popup=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED,wc.lpszClassName,L"Shaders",
-        WS_POPUP|WS_THICKFRAME|WS_CLIPCHILDREN,x,y,w,h,player,nullptr,module,this);
-    if(!popup) { shaderDraft.reset(); return; }
+        WS_POPUP|WS_THICKFRAME|WS_CLIPCHILDREN,x,y,w,h,player,nullptr,module,session.get());
+    if(!popup) return;
     GetClientRect(popup,&r);
     InflateRect(&r,-8,-8);
-    shaderHost=Direct2DSettingsHost::Create(popup,r,shaderDraft.get(),false,
-        [this](const PlaceboSettings& next) {
-            PlaceboSettings current;
-            const HRESULT hr=owner->GetSettings(&current);
-            if(FAILED(hr)) return hr;
-            current.userShaders=next.userShaders;
-            return owner->SetSettings(&current);
-        },false,owner,true);
-    if(!shaderHost) { CloseShaderPopup(); return; }
-    {
-        std::lock_guard lock(shaderPopupIntentLock);
-        shaderPopupIntent[player]={popup,GetWindowHWND()};
-    }
+    session->shaderHost=Direct2DSettingsHost::Create(popup,r,session->shaderDraft.get(),false,
+        [player](const PlaceboSettings& next) {
+            return WithPlayerRenderer(player,[&](Renderer& renderer){
+                PlaceboSettings current;
+                const HRESULT hr=renderer.GetSettings(&current);
+                if(FAILED(hr)) return hr;
+                current.userShaders=next.userShaders;
+                return renderer.SetSettings(&current);
+            });
+        },false,nullptr,true,
+        [player](BOOL* out){ return WithPlayerRenderer(player,[&](Renderer& renderer){return renderer.GetShaderBypass(out);}); },
+        [player](BOOL value){ return WithPlayerRenderer(player,[&](Renderer& renderer){return renderer.SetShaderBypass(value);}); });
+    if(!session->shaderHost) { DestroyWindow(popup); return; }
     SetTimer(popup,1,300,nullptr);
     const int opacity=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
     ApplyMenuFrameColors(popup);
     SetLayeredWindowAttributes(popup,0,BYTE(MulDiv(opacity,255,100)),LWA_ALPHA);
     SetWindowPos(popup,StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)?HWND_TOPMOST:HWND_NOTOPMOST,
         0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+        const UINT_PTR timer=SetTimer(nullptr,0,200,nullptr);
+        MSG msg{};
+        while(timer && session->shaderPopup && GetMessageW(&msg,nullptr,0,0)>0)
+        {
+            bool stop;
+            { std::lock_guard lock(shaderPopupIntentLock); stop=session->stop; }
+            if(stop || !IsWindow(player)) break;
+            if(GetAncestor(msg.hwnd,GA_ROOT)==popup &&
+                (msg.message==WM_KEYDOWN || msg.message==WM_SYSKEYDOWN) &&
+                !(msg.lParam & (1LL<<30)) &&
+                StatisticsKey::ActionFor(msg.message,msg.wParam,
+                    !!(GetKeyState(VK_CONTROL)&0x8000),!!(GetKeyState(VK_MENU)&0x8000),
+                    !!(GetKeyState(VK_SHIFT)&0x8000))==int(Shortcuts::Action::ShaderPopup))
+                break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if(timer) KillTimer(nullptr,timer);
+        if(session->shaderPopup) SendMessageW(session->shaderPopup,WM_CLOSE,0,0);
+    }();
+    {
+        std::lock_guard lock(shaderPopupIntentLock);
+        auto it=ShaderSession::sessions.find(player);
+        if(it!=ShaderSession::sessions.end() && it->second==session) ShaderSession::sessions.erase(it);
+    }
+    session.reset();
+    FreeLibraryAndExitThread(module,0);
+    return 0;
+}
+
+void VideoWindow::ToggleShaderPopup()
+{
+    const HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
+    if(!IsWindow(player)) return;
+    std::lock_guard lock(shaderPopupIntentLock);
+    auto it=ShaderSession::sessions.find(player);
+    if(it!=ShaderSession::sessions.end()) { it->second->stop=true; return; }
+    auto session=std::make_shared<ShaderSession>();
+    session->shaderPlayer=player;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&ShaderThread),&session->module)) return;
+    auto* arg=new std::shared_ptr<ShaderSession>(session);
+    ShaderSession::sessions[player]=session;
+    HANDLE thread=CreateThread(nullptr,0,ShaderThread,arg,0,nullptr);
+    if(!thread) { ShaderSession::sessions.erase(player); delete arg; FreeLibrary(session->module); return; }
+    CloseHandle(thread);
 }
 
 void Renderer::RunShortcut(int index)

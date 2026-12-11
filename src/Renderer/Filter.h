@@ -112,12 +112,10 @@ class VideoWindow final : public CBaseControlWindow
     static bool SetPlayerStatistics(HWND player, HWND video, bool enabled);
     void RestoreStatisticsDisplay();
     static bool ReadPlayerStatistics(HWND player, std::wstring& text, int& scale);
-    HWND shaderPopup = nullptr, shaderHost = nullptr, shaderPlayer = nullptr;
-    bool preserveShaderPopup = false;
-    void RestoreShaderPopup();
-    std::unique_ptr<PlaceboSettings> shaderDraft;
+    struct ShaderSession;
+    static DWORD WINAPI ShaderThread(void*);
+    static HRESULT WithPlayerRenderer(HWND player, const std::function<HRESULT(Renderer&)>& action);
     void ToggleShaderPopup();
-    void CloseShaderPopup();
     static LRESULT CALLBACK ShaderPopupProc(HWND,UINT,WPARAM,LPARAM);
     void ApplyStatisticsDisplay(bool enabled);
     friend class Renderer;

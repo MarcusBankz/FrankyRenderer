@@ -605,11 +605,14 @@ class Direct2DHostWindow
     // cycle and can run its destructor recursively on popup close.
     ComPtr<IShaderComparison> m_ownedComparison;
     IShaderComparison* m_comparison = nullptr;
+    std::function<HRESULT(BOOL*)> m_readBypass;
+    std::function<HRESULT(BOOL)> m_writeBypass;
+    bool HasComparison() const { return bool(m_readBypass) && bool(m_writeBypass); }
     bool m_testActive=false;
     void RefreshShaderTest()
     {
         BOOL active=FALSE;
-        if(m_comparison && SUCCEEDED(m_comparison->GetShaderBypass(&active)) && m_testActive!=(active!=FALSE))
+        if(HasComparison() && SUCCEEDED(m_readBypass(&active)) && m_testActive!=(active!=FALSE))
         { m_testActive=active!=FALSE; InvalidateRect(m_hwnd,nullptr,FALSE); }
     }
     PlaceboSettings m_accepted, m_applied;
@@ -1399,7 +1402,7 @@ class Direct2DHostWindow
     ~Direct2DHostWindow()
     {
         // Pending edits are flushed on explicit close, not during graph teardown.
-        if(m_comparison && m_testActive) m_comparison->SetShaderBypass(FALSE);
+        if(HasComparison() && m_testActive) m_writeBypass(FALSE);
         HideShaderTooltip();
         SavePosition();
         *m_alive = false;
@@ -2094,7 +2097,7 @@ void Direct2DHostWindow::Render()
                                                                : L"Reset Page");
         if (m_shaderOnly)
         {
-            if (m_comparison)
+            if (HasComparison())
             {
                 resetLeft = button(Tr(L"Test"), resetLeft, HitRegion::ShaderTest);
                 m_pRenderTarget->DrawLine(D2D1::Point2F(resetLeft-7.f,currentY+47.f),
@@ -2112,7 +2115,7 @@ void Direct2DHostWindow::Render()
             if (activeName == L"Shaders")
             {
                 resetLeft = button(Tr(L"All Off"), resetLeft - 7.f, HitRegion::ShaderAllOff);
-                if(m_comparison) resetLeft = button(Tr(L"Test"),resetLeft-7.f,HitRegion::ShaderTest);
+                if(HasComparison()) resetLeft = button(Tr(L"Test"),resetLeft-7.f,HitRegion::ShaderTest);
             }
         }
     }
@@ -4743,8 +4746,8 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
         else if (h.type == HitRegion::ShaderTest)
         {
             BOOL active=FALSE;
-            if(m_comparison && SUCCEEDED(m_comparison->GetShaderBypass(&active)))
-                m_comparison->SetShaderBypass(!active);
+            if(m_comparison && SUCCEEDED(m_readBypass(&active)))
+                m_writeBypass(!active);
             RefreshShaderTest();
             return;
         }
@@ -5655,7 +5658,9 @@ HWND Direct2DSettingsHost::Create(HWND parent,
                                   std::function<HRESULT(const PlaceboSettings&)> preview,
                                   bool displayProfiles,
                                   IShaderComparison* comparison,
-                                  bool shaderOnly)
+                                  bool shaderOnly,
+                                  std::function<HRESULT(BOOL*)> readBypass,
+                                  std::function<HRESULT(BOOL)> writeBypass)
 {
     LoadMenuAppearance();
     LoadMenuLanguage();
@@ -5681,6 +5686,12 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     pHost->m_preview = std::move(preview);
     if (!shaderOnly) pHost->m_ownedComparison = comparison;
     pHost->m_comparison = comparison;
+    pHost->m_readBypass = std::move(readBypass);
+    pHost->m_writeBypass = std::move(writeBypass);
+    if (comparison) {
+        pHost->m_readBypass = [comparison](BOOL* out) { return comparison->GetShaderBypass(out); };
+        pHost->m_writeBypass = [comparison](BOOL value) { return comparison->SetShaderBypass(value); };
+    }
     pHost->m_displayProfiles = displayProfiles;
     if (displayProfiles)
         pHost->m_devices = DisplayProfiles::All();
@@ -5695,7 +5706,7 @@ HWND Direct2DSettingsHost::Create(HWND parent,
     if (hwnd)
     {
         pHost->m_hwnd = hwnd;
-        if(comparison) { pHost->RefreshShaderTest(); SetTimer(hwnd,22,200,nullptr); }
+        if(pHost->HasComparison()) { pHost->RefreshShaderTest(); SetTimer(hwnd,22,200,nullptr); }
     }
 
     return hwnd;

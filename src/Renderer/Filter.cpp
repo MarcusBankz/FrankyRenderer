@@ -811,24 +811,6 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
     return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
 }
 
-// Resolve the active graph at each snapshot rather than retaining a renderer
-// in the detached UI. The live registry lock protects the backend lifetime.
-bool VideoWindow::ReadPlayerStatistics(HWND player, std::wstring& text, int& scale)
-{
-    if (!IsWindow(player)) return false;
-    std::unique_lock lock(LiveRenderers::lock, std::try_to_lock);
-    if (!lock.owns_lock()) return false;
-    for (auto it=LiveRenderers::all.rbegin(); it!=LiveRenderers::all.rend(); ++it)
-    {
-        auto* renderer=*it;
-        if (!renderer->Playing() || !renderer->window) continue;
-        const HWND video=renderer->window->GetWindowHWND();
-        if (video && GetAncestor(video, GA_ROOT)==player)
-            return renderer->backend.TryStatisticsSnapshot(text, scale);
-    }
-    return false;
-}
-
 void VideoWindow::RestoreStatisticsDisplay()
 {
     if (!owner->Playing() || !StatisticsWindowPreferences::Detached()) return;
@@ -1212,6 +1194,25 @@ namespace LiveRenderers
 std::recursive_mutex lock;
 std::vector<Renderer*> all;
 } // namespace LiveRenderers
+
+// Resolve the active graph at each snapshot rather than retaining a renderer
+// in the detached UI. The live registry lock protects the backend lifetime.
+bool VideoWindow::ReadPlayerStatistics(HWND player, std::wstring& text, int& scale)
+{
+    if (!IsWindow(player)) return false;
+    std::unique_lock lock(LiveRenderers::lock, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    for (auto it=LiveRenderers::all.rbegin(); it!=LiveRenderers::all.rend(); ++it)
+    {
+        auto* renderer=*it;
+        if (!renderer->Playing() || !renderer->window) continue;
+        const HWND video=renderer->window->GetWindowHWND();
+        if (video && GetAncestor(video, GA_ROOT)==player)
+            return renderer->backend.TryStatisticsSnapshot(text, scale);
+    }
+    return false;
+}
+
 
 bool Renderer::Playing()
 {

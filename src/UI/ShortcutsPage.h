@@ -144,8 +144,9 @@ inline D2DPage Build()
             keys += ProfilePage::g_template ? 0 : Shortcuts::Cached()[i] != 0;
         tree.controls.push_back(Branch(L"Renderer", L"Renderer", 0, keys));
         if (Open(L"Renderer"))
-            for (int i = 0; i < Shortcuts::Count; ++i)
+            for (int order = 0; order < Shortcuts::Count; ++order)
             {
+                const int i = order == 0 ? 0 : order == 1 ? int(Shortcuts::Action::ShaderPopup) : order - 1;
                 const auto action = Shortcuts::Action(i);
                 D2DControl c;
                 c.name = Shortcuts::Actions[i].name;

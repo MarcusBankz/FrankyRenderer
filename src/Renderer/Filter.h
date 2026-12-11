@@ -108,6 +108,11 @@ class VideoWindow final : public CBaseControlWindow
     static DWORD WINAPI WindowThread(void*);
     HRESULT PrepareOnThread();
     DetachedStatistics statisticsWindow;
+    HWND shaderPopup = nullptr, shaderHost = nullptr;
+    std::unique_ptr<PlaceboSettings> shaderDraft;
+    void ToggleShaderPopup();
+    void CloseShaderPopup();
+    static LRESULT CALLBACK ShaderPopupProc(HWND,UINT,WPARAM,LPARAM);
     void ApplyStatisticsDisplay(bool enabled);
     friend class Renderer;
 

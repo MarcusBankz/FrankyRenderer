@@ -142,6 +142,7 @@ enum class Action
     Profile,
     PictureReset,
     ResetStatistics,
+    ShaderPopup,
     Count
 };
 
@@ -161,6 +162,7 @@ inline constexpr ActionInfo Actions[Count] = {
     {L"Profile", L"Next Profile", L"Switches this file to the next profile."},
     {L"PictureReset", L"Reset Picture Controls", L"Sets brightness, contrast, saturation and gamma back to neutral."},
     {L"ResetStatistics", L"Reset Statistics", L"Counters, averages and peaks start from zero."},
+    {L"ShaderPopup", L"Shaders Pop-out Window", L"Shows or hides the standalone Shaders window."},
 };
 
 inline DWORD DefaultCombo(Action action)

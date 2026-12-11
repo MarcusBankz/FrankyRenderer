@@ -11,6 +11,7 @@
 #include "Settings/QualityPresets.h"
 #include "UI/Translation.h"
 #include "UI/CustomShortcuts.h"
+#include "UI/Direct2DSettingsHost.h"
 #include "Renderer/ImageAnalysis.h"
 #include "Renderer/StatisticsRasterizer.h"
 #include "Renderer/VideoBackground.h"
@@ -566,6 +567,7 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
             DispatchMessageW(&message);
         }
     }
+    self.CloseShaderPopup();
     self.statisticsWindow.Close();
     self.CBaseWindow::DoneWithWindow();
     return 0;
@@ -625,6 +627,7 @@ HRESULT VideoWindow::DoneWithWindow()
         return CBaseWindow::DoneWithWindow();
     if (GetCurrentThreadId() == threadId)
     {
+        CloseShaderPopup();
         statisticsWindow.Close();
         const auto result = CBaseWindow::DoneWithWindow();
         PostQuitMessage(0);
@@ -2968,6 +2971,104 @@ STDMETHODIMP Renderer::SetShaderBypass(BOOL value)
     return hr;
 }
 
+void VideoWindow::CloseShaderPopup()
+{
+    if (shaderPopup && IsWindow(shaderPopup)) DestroyWindow(shaderPopup);
+}
+
+LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    auto* self = reinterpret_cast<VideoWindow*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if (msg == WM_NCCREATE)
+    {
+        self = static_cast<VideoWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
+        self->shaderPopup = hwnd;
+    }
+    if (!self) return DefWindowProcW(hwnd,msg,wp,lp);
+    switch(msg)
+    {
+    case WM_GETMINMAXINFO:
+    {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lp);
+        info->ptMinTrackSize.x = MulDiv(760,GetDpiForWindow(hwnd),96);
+        info->ptMinTrackSize.y = MulDiv(360,GetDpiForWindow(hwnd),96);
+        return 0;
+    }
+    case WM_NCCALCSIZE:
+        if(wp) return 0;
+        break;
+    case WM_NCHITTEST:
+    {
+        RECT r{}; GetWindowRect(hwnd,&r);
+        const int x=short(LOWORD(lp)), y=short(HIWORD(lp)), edge=8;
+        const bool l=x<r.left+edge, t=y<r.top+edge, rr=x>=r.right-edge, bb=y>=r.bottom-edge;
+        if(t) return l?HTTOPLEFT:rr?HTTOPRIGHT:HTTOP;
+        if(bb) return l?HTBOTTOMLEFT:rr?HTBOTTOMRIGHT:HTBOTTOM;
+        if(l) return HTLEFT;
+        if(rr) return HTRIGHT;
+        return HTCLIENT;
+    }
+    case WM_SIZE:
+        if(self->shaderHost) { RECT r{}; GetClientRect(hwnd,&r); Direct2DSettingsHost::Resize(self->shaderHost,r); }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd); return 0;
+    case WM_DESTROY:
+    {
+        RECT r{}; GetWindowRect(hwnd,&r);
+        StatisticsWindowPreferences::Write(L"PopupShaderX",DWORD(r.left));
+        StatisticsWindowPreferences::Write(L"PopupShaderY",DWORD(r.top));
+        StatisticsWindowPreferences::Write(L"PopupShaderWidth",DWORD(r.right-r.left));
+        StatisticsWindowPreferences::Write(L"PopupShaderHeight",DWORD(r.bottom-r.top));
+        if(self->shaderHost) Direct2DSettingsHost::Destroy(self->shaderHost);
+        self->shaderHost=nullptr; self->shaderDraft.reset();
+        return 0;
+    }
+    case WM_NCDESTROY:
+        self->shaderPopup=nullptr;
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        break;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
+void VideoWindow::ToggleShaderPopup()
+{
+    if(shaderPopup && IsWindow(shaderPopup)) { CloseShaderPopup(); return; }
+    auto draft=std::make_unique<PlaceboSettings>();
+    if(FAILED(owner->GetSettings(draft.get()))) return;
+    HMODULE module=nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&ShaderPopupProc),&module);
+    WNDCLASSEXW wc={sizeof(wc)};
+    wc.lpfnWndProc=ShaderPopupProc; wc.hInstance=module; wc.lpszClassName=L"FrankyShaderPopup";
+    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    RegisterClassExW(&wc);
+    HWND player=GetAncestor(GetWindowHWND(),GA_ROOT);
+    RECT r{};
+    GetWindowRect(player,&r);
+    const int dpi=GetDpiForWindow(player);
+    int w=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderWidth",DWORD(MulDiv(900,dpi,96))),400UL,4000UL));
+    int h=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderHeight",DWORD(MulDiv(740,dpi,96))),300UL,4000UL));
+    int x=int(StatisticsWindowPreferences::Read(L"PopupShaderX",DWORD(r.left+40)));
+    int y=int(StatisticsWindowPreferences::Read(L"PopupShaderY",DWORD(r.top+40)));
+    RECT position={x,y,x+w,y+h};
+    if(!MonitorFromRect(&position,MONITOR_DEFAULTTONULL)) { x=r.left+40; y=r.top+40; }
+    shaderDraft=std::move(draft);
+    HWND popup=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED,wc.lpszClassName,L"Shaders",
+        WS_POPUP|WS_THICKFRAME|WS_CLIPCHILDREN,x,y,w,h,player,nullptr,module,this);
+    if(!popup) { shaderDraft.reset(); return; }
+    GetClientRect(popup,&r);
+    shaderHost=Direct2DSettingsHost::Create(popup,r,shaderDraft.get(),false,
+        [this](const PlaceboSettings& next) { return owner->SetSettings(&next); },false,owner,true);
+    if(!shaderHost) { CloseShaderPopup(); return; }
+    const int opacity=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderOpacity",100),30UL,100UL));
+    SetLayeredWindowAttributes(popup,0,BYTE(MulDiv(opacity,255,100)),LWA_ALPHA);
+    SetWindowPos(popup,StatisticsWindowPreferences::Read(L"PopupShaderPinned",0)?HWND_TOPMOST:HWND_NOTOPMOST,
+        0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+}
+
 void Renderer::RunShortcut(int index)
 {
     using Shortcuts::Action;
@@ -2987,6 +3088,11 @@ void Renderer::RunShortcut(int index)
     if (action == Action::Statistics)
     {
         ToggleStatistics();
+        return;
+    }
+    if (action == Action::ShaderPopup)
+    {
+        if(window && window->WindowExists()) window->ToggleShaderPopup();
         return;
     }
     // Only the settings menu loads the language otherwise; it may not have been open yet.

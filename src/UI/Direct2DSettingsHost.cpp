@@ -19,6 +19,8 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <mutex>
+#include <map>
 #include <type_traits>
 #include <commdlg.h>
 #include <commctrl.h>
@@ -1665,11 +1667,18 @@ static std::vector<std::wstring> CardTabs(const D2DPage& page)
     return result;
 }
 
+// One editor per player root and shader, including hosts on different UI threads.
+// Only HWNDs cross threads; the owning UI thread retains the editor and draft.
+static std::mutex ParameterWindowLock;
+static std::map<std::pair<HWND,int>,HWND> ParameterWindows;
+static constexpr UINT FocusParameterWindow = WM_APP + 341;
+
 struct ShaderParameterFrame
 {
     Direct2DHostWindow* source = nullptr;
     std::shared_ptr<bool> sourceAlive;
     int id = -1;
+    HWND player = nullptr;
     HWND host = nullptr, ok = nullptr, cancel = nullptr;
     PlaceboSettings opening, draft, last, previewBase;
     unsigned touched = 0;
@@ -1707,6 +1716,8 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
     if (!f) return DefWindowProcW(hwnd,msg,wp,lp);
     switch (msg)
     {
+    case FocusParameterWindow:
+        ShowWindow(hwnd,SW_RESTORE); SetForegroundWindow(hwnd); return 0;
     case WM_GETMINMAXINFO:
         {
             auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
@@ -1852,6 +1863,11 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
     case WM_CLOSE:
         SendMessageW(hwnd,WM_COMMAND,IDOK,0); return 0;
     case WM_NCDESTROY:
+        {
+            std::lock_guard<std::mutex> lock(ParameterWindowLock);
+            const auto it=ParameterWindows.find({f->player,f->id});
+            if (it!=ParameterWindows.end() && it->second==hwnd) ParameterWindows.erase(it);
+        }
         if (f->sourceAlive && *f->sourceAlive)
         {
             auto& windows = f->source->m_parameterWindows;
@@ -1876,7 +1892,35 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     }
     EndEdit();
     if (m_pending) Preview();
+    // Both settings hosts are owned by the player. GA_ROOTOWNER walks
+    // the owned popup chain back to that player window.
+    const HWND player=GetAncestor(m_hwnd,GA_ROOTOWNER);
+    const auto key=std::make_pair(player,id);
+    {
+        std::lock_guard<std::mutex> lock(ParameterWindowLock);
+        const auto it=ParameterWindows.find(key);
+        if (it!=ParameterWindows.end())
+        {
+            if (!it->second) return; // another UI thread is creating it
+            if (IsWindow(it->second))
+            { PostMessageW(it->second,FocusParameterWindow,0,0); return; }
+            ParameterWindows.erase(it);
+        }
+        ParameterWindows.emplace(key,nullptr);
+    }
+    // Remove an unfulfilled reservation on any creation failure.
+    struct Reservation
+    {
+        std::pair<HWND,int> key;
+        ~Reservation()
+        {
+            std::lock_guard<std::mutex> lock(ParameterWindowLock);
+            const auto it=ParameterWindows.find(key);
+            if (it!=ParameterWindows.end() && !it->second) ParameterWindows.erase(it);
+        }
+    } reservation{key};
     auto frame = std::make_unique<ShaderParameterFrame>();
+    frame->player=player;
     frame->source = this; frame->sourceAlive = m_alive; frame->id = id;
     frame->opening = frame->draft = frame->last = frame->previewBase = *m_pSettings;
     frame->selection = m_selection; frame->editing = m_editing; frame->display = m_base.displayProfile;
@@ -1935,6 +1979,10 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
         0,0,1,1,window,nullptr,module,child);
     if (!f->host) { DestroyWindow(window); return; }
     m_parameterWindows[id] = window;
+    {
+        std::lock_guard<std::mutex> lock(ParameterWindowLock);
+        ParameterWindows[key]=window;
+    }
     ApplyMenuFrameColors(window);
     SetTimer(window,1,200,nullptr);
     SendMessageW(window,WM_SIZE,0,0);

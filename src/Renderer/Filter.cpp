@@ -563,6 +563,18 @@ DWORD WINAPI VideoWindow::WindowThread(void* context)
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
         {
+            // The player hook does not run on this separate window thread.
+            // Permit only the pop-out's own toggle while its controls have focus.
+            if (self.shaderPopup && GetAncestor(message.hwnd,GA_ROOT)==self.shaderPopup &&
+                (message.message==WM_KEYDOWN || message.message==WM_SYSKEYDOWN) &&
+                !(message.lParam & (1LL<<30)) &&
+                StatisticsKey::ActionFor(message.message,message.wParam,
+                    !!(GetKeyState(VK_CONTROL)&0x8000),!!(GetKeyState(VK_MENU)&0x8000),
+                    !!(GetKeyState(VK_SHIFT)&0x8000))==int(Shortcuts::Action::ShaderPopup))
+            {
+                self.CloseShaderPopup();
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -3010,7 +3022,7 @@ LRESULT CALLBACK VideoWindow::ShaderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LP
         return HTCLIENT;
     }
     case WM_SIZE:
-        if(self->shaderHost) { RECT r{}; GetClientRect(hwnd,&r); Direct2DSettingsHost::Resize(self->shaderHost,r); }
+        if(self->shaderHost) { RECT r{}; GetClientRect(hwnd,&r); InflateRect(&r,-8,-8); Direct2DSettingsHost::Resize(self->shaderHost,r); }
         return 0;
     case WM_TIMER:
         if(wp==1 && self->shaderHost)
@@ -3057,8 +3069,8 @@ void VideoWindow::ToggleShaderPopup()
     RECT r{};
     GetWindowRect(player,&r);
     const int dpi=GetDpiForWindow(player);
-    int w=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderWidth",DWORD(MulDiv(900,dpi,96))),400UL,4000UL));
-    int h=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderHeight",DWORD(MulDiv(740,dpi,96))),300UL,4000UL));
+    int w=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderWidth",DWORD(MulDiv(900,dpi,96))),DWORD(MulDiv(760,dpi,96)),4000UL));
+    int h=int(std::clamp(StatisticsWindowPreferences::Read(L"PopupShaderHeight",DWORD(MulDiv(740,dpi,96))),DWORD(MulDiv(360,dpi,96)),4000UL));
     int x=int(StatisticsWindowPreferences::Read(L"PopupShaderX",DWORD(r.left+40)));
     int y=int(StatisticsWindowPreferences::Read(L"PopupShaderY",DWORD(r.top+40)));
     RECT position={x,y,x+w,y+h};
@@ -3068,6 +3080,7 @@ void VideoWindow::ToggleShaderPopup()
         WS_POPUP|WS_THICKFRAME|WS_CLIPCHILDREN,x,y,w,h,player,nullptr,module,this);
     if(!popup) { shaderDraft.reset(); return; }
     GetClientRect(popup,&r);
+    InflateRect(&r,-8,-8);
     shaderHost=Direct2DSettingsHost::Create(popup,r,shaderDraft.get(),false,
         [this](const PlaceboSettings& next) {
             PlaceboSettings current;

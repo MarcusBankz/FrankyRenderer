@@ -4720,7 +4720,8 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
         }
         else if (h.type == HitRegion::PopupDrag)
         {
-            ReleaseCapture(); SendMessageW(GetAncestor(m_hwnd,GA_ROOT),WM_NCLBUTTONDOWN,HTCAPTION,0); return;
+            POINT cursor{}; GetCursorPos(&cursor);
+            ReleaseCapture(); SendMessageW(GetAncestor(m_hwnd,GA_ROOT),WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(cursor.x,cursor.y)); return;
         }
         else if (h.type == HitRegion::ShaderFilter)
         {
@@ -5259,6 +5260,17 @@ void Direct2DHostWindow::OnKeyDown(WPARAM key)
     }
     if (key == 'F' && (GetKeyState(VK_CONTROL) & 0x8000))
     {
+        if (m_shaderOnly)
+        {
+            for (const auto& hit : m_hitRegions)
+                if (hit.type == HitRegion::ShaderSearch)
+                {
+                    const auto r=hit.rect;
+                    OnLButtonDown((r.left+r.right)/2,(r.top+r.bottom)/2);
+                    return;
+                }
+            return;
+        }
         SetNavigationOpen(false);
         m_searchFocused = true;
         BeginEdit(nullptr, SearchEditRect(m_searchBox));

@@ -811,6 +811,24 @@ STDMETHODIMP VideoWindow::put_Owner(OAHWND next)
     return FAILED(hr) ? hr : owner->UpdateDisplayProfile();
 }
 
+// Resolve the active graph at each snapshot rather than retaining a renderer
+// in the detached UI. The live registry lock protects the backend lifetime.
+bool VideoWindow::ReadPlayerStatistics(HWND player, std::wstring& text, int& scale)
+{
+    if (!IsWindow(player)) return false;
+    std::unique_lock lock(LiveRenderers::lock, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    for (auto it=LiveRenderers::all.rbegin(); it!=LiveRenderers::all.rend(); ++it)
+    {
+        auto* renderer=*it;
+        if (!renderer->Playing() || !renderer->window) continue;
+        const HWND video=renderer->window->GetWindowHWND();
+        if (video && GetAncestor(video, GA_ROOT)==player)
+            return renderer->backend.TryStatisticsSnapshot(text, scale);
+    }
+    return false;
+}
+
 void VideoWindow::RestoreStatisticsDisplay()
 {
     if (!owner->Playing() || !StatisticsWindowPreferences::Detached()) return;
@@ -842,7 +860,7 @@ void VideoWindow::ApplyStatisticsDisplay(bool enabled)
     if (detached && !statisticsWindow.IsOpen())
     {
         const bool opened = statisticsWindow.Open(hwnd,
-            [this](std::wstring& text, int& scale) { return owner->backend.TryStatisticsSnapshot(text, scale); },
+            [player=statisticsPlayer](std::wstring& text, int& scale) { return ReadPlayerStatistics(player, text, scale); },
             [this] {
                 {
                     std::lock_guard lock(statisticsIntentLock);

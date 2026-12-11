@@ -110,6 +110,7 @@ class VideoWindow final : public CBaseControlWindow
     DetachedStatistics statisticsWindow;
     HWND statisticsPlayer = nullptr;
     void RestoreStatisticsDisplay();
+    static bool ReadPlayerStatistics(HWND player, std::wstring& text, int& scale);
     HWND shaderPopup = nullptr, shaderHost = nullptr, shaderPlayer = nullptr;
     bool preserveShaderPopup = false;
     void RestoreShaderPopup();

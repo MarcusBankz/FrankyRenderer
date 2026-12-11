@@ -398,6 +398,10 @@ class Direct2DHostWindow
     // A parameter-only host shares the normal card renderer, not the shader list.
     int m_parameterShader = -1;
     bool ParameterOnly() const { return m_parameterShader >= 0; }
+    std::unordered_map<int, HWND> m_parameterWindows;
+    void OpenShaderParameters(int id);
+    void CloseShaderParameters();
+    static LRESULT CALLBACK ParameterFrameProc(HWND, UINT, WPARAM, LPARAM);
     int m_popupOpacity = 100;
     bool m_popupPinned = false, m_popupOpacityDrag = false;
     D2D1_RECT_F m_popupOpacityTrack = {};
@@ -1437,6 +1441,7 @@ class Direct2DHostWindow
         HideShaderTooltip();
         SavePosition();
         *m_alive = false;
+        CloseShaderParameters();
         StopShortcutCapture();
         // The playing video returns to the profile its folder gives it.
         if (m_previewing)
@@ -1654,6 +1659,149 @@ static std::vector<std::wstring> CardTabs(const D2DPage& page)
             result.push_back(group);
     }
     return result;
+}
+
+struct ShaderParameterFrame
+{
+    Direct2DHostWindow* source = nullptr;
+    std::shared_ptr<bool> sourceAlive;
+    int id = -1;
+    HWND host = nullptr, ok = nullptr, cancel = nullptr;
+    PlaceboSettings opening, draft, last;
+    std::wstring selection, editing, display;
+    int palette = -1;
+    bool owned = false;
+    bool Valid() const
+    {
+        return sourceAlive && *sourceAlive && source->m_selection == selection &&
+            source->m_editing == editing && display == source->m_base.displayProfile;
+    }
+};
+
+void Direct2DHostWindow::CloseShaderParameters()
+{
+    while (!m_parameterWindows.empty())
+    {
+        const HWND window = m_parameterWindows.begin()->second;
+        m_parameterWindows.erase(m_parameterWindows.begin());
+        if (IsWindow(window)) DestroyWindow(window);
+    }
+}
+
+LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    auto* f = reinterpret_cast<ShaderParameterFrame*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE)
+    {
+        f = static_cast<ShaderParameterFrame*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(f));
+        return TRUE;
+    }
+    if (!f) return DefWindowProcW(hwnd,msg,wp,lp);
+    switch (msg)
+    {
+    case WM_SIZE:
+        if (f->host)
+        {
+            RECT r = {}; GetClientRect(hwnd,&r);
+            const int bar = MulDiv(40,GetDpiForWindow(hwnd),96);
+            const int bw = MulDiv(90,GetDpiForWindow(hwnd),96);
+            MoveWindow(f->ok, std::max(0L,r.right-2*bw-12), 4, bw, bar-8, TRUE);
+            MoveWindow(f->cancel, std::max(0L,r.right-bw-6), 4, bw, bar-8, TRUE);
+            MoveWindow(f->host,0,bar,r.right,std::max(0L,r.bottom-bar),TRUE);
+        }
+        return 0;
+    case WM_TIMER:
+        if (wp == 1)
+        {
+            if (!f->Valid()) { DestroyWindow(hwnd); return 0; }
+            if (f->palette != g_menuPaletteVersion)
+            {
+                f->palette = g_menuPaletteVersion;
+                ApplyMenuFrameColors(hwnd);
+                InvalidateRect(hwnd,nullptr,TRUE);
+                InvalidateRect(f->host,nullptr,FALSE);
+            }
+        }
+        return 0;
+    case WM_ERASEBKGND:
+        {
+            RECT r = {}; GetClientRect(hwnd,&r);
+            HBRUSH brush = CreateSolidBrush(MenuColorRef(CurrentMenuPalette().app));
+            FillRect(reinterpret_cast<HDC>(wp),&r,brush); DeleteObject(brush);
+            return 1;
+        }
+    case WM_COMMAND:
+        if (LOWORD(wp) != IDOK && LOWORD(wp) != IDCANCEL) break;
+        if (f->Valid())
+        {
+            auto* child = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(f->host,GWLP_USERDATA));
+            if (child) { child->EndEdit(); if (child->m_pending) child->Preview(); }
+            if (LOWORD(wp) == IDCANCEL && MergeShaderParameterDelta(*f->source->m_pSettings,f->last,f->opening,f->id))
+                f->source->Changed();
+        }
+        DestroyWindow(hwnd); return 0;
+    case WM_CLOSE:
+        SendMessageW(hwnd,WM_COMMAND,IDOK,0); return 0;
+    case WM_NCDESTROY:
+        if (f->sourceAlive && *f->sourceAlive)
+        {
+            auto& windows = f->source->m_parameterWindows;
+            const auto it = windows.find(f->id);
+            if (it != windows.end() && it->second == hwnd) windows.erase(it);
+        }
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        if (f->owned) delete f;
+        break;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
+void Direct2DHostWindow::OpenShaderParameters(int id)
+{
+    if (ParameterOnly() || !ShaderListed(id)) return;
+    if (const auto it = m_parameterWindows.find(id); it != m_parameterWindows.end())
+    {
+        if (IsWindow(it->second)) { ShowWindow(it->second,SW_RESTORE); SetForegroundWindow(it->second); return; }
+        m_parameterWindows.erase(it);
+    }
+    EndEdit();
+    if (m_pending) Preview();
+    auto frame = std::make_unique<ShaderParameterFrame>();
+    frame->source = this; frame->sourceAlive = m_alive; frame->id = id;
+    frame->opening = frame->draft = frame->last = *m_pSettings;
+    frame->selection = m_selection; frame->editing = m_editing; frame->display = m_base.displayProfile;
+    const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(m_hwnd,GWLP_HINSTANCE));
+    WNDCLASSW wc = {}; wc.hInstance = module; wc.lpfnWndProc = ParameterFrameProc;
+    wc.lpszClassName = L"FrankyShaderParameterFrame"; wc.hCursor = LoadCursorW(nullptr,IDC_ARROW);
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+    RECT owner = {}; GetWindowRect(m_hwnd,&owner);
+    const int dpi = GetDpiForWindow(m_hwnd);
+    const int width = MulDiv(760,dpi,96), height = MulDiv(std::clamp(140+ShaderCatalog[id].count*70,280,740),dpi,96);
+    HWND window = CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,ShaderDisplayName(id).c_str(),
+        WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,owner.left+32,owner.top+32,width,height,
+        GetAncestor(m_hwnd,GA_ROOT),nullptr,module,frame.get());
+    if (!window) return;
+    frame->owned = true;
+    auto* f = frame.release();
+    f->ok = CreateWindowW(L"BUTTON",Tr(L"OK").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(IDOK),module,nullptr);
+    f->cancel = CreateWindowW(L"BUTTON",Tr(L"Cancel").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(IDCANCEL),module,nullptr);
+    auto* child = new Direct2DHostWindow(nullptr,&f->draft,true,true,id);
+    child->m_preview = [f](const PlaceboSettings& next) -> HRESULT
+    {
+        if (!f->Valid()) return E_FAIL;
+        if (MergeShaderParameterDelta(*f->source->m_pSettings,f->last,next,f->id)) f->source->Changed();
+        f->last = next;
+        return S_OK;
+    };
+    f->host = CreateWindowExW(0,L"FrankyDirect2DSettingsHost",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,
+        0,0,1,1,window,nullptr,module,child);
+    if (!f->host) { DestroyWindow(window); return; }
+    m_parameterWindows[id] = window;
+    ApplyMenuFrameColors(window);
+    SetTimer(window,1,200,nullptr);
+    SendMessageW(window,WM_SIZE,0,0);
+    ShowWindow(window,SW_SHOW);
 }
 
 void Direct2DHostWindow::RestorePosition()
@@ -2244,7 +2392,8 @@ void Direct2DHostWindow::Render()
                         for (auto& control : card.controls)
                         {
                             if (control.refreshChoices) control.choices = control.refreshChoices();
-                            if (!control.hidden) item.visibleControls.push_back(&control);
+                            if (!control.hidden && control.id != L"Chain Position" && control.name != L"Chain Position" && control.name != L"Automatic Order")
+                                item.visibleControls.push_back(&control);
                         }
                         cardsToRender.push_back(std::move(item));
                     }
@@ -5517,12 +5666,14 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                     POINT p={GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)}; ClientToScreen(hwnd,&p);
                     RECT anchor={p.x,p.y,p.x+1,p.y+1};
                     ChoicePopup menu;
-                    menu.labels={L"Edit Shader Information",L"Search Online",L"Search GitHub",L"Copy Shader Filename"};
+                    menu.labels={L"Show Customizable Options",L"Edit Shader Information",L"Search Online",L"Search GitHub",L"Copy Shader Filename"};
+                    menu.externalWindowRow=0;
                     const int cmd=menu.Show(hwnd,anchor,pThis->Scale());
                     if(!*alive) return 0;
-                    if(cmd==0) pThis->EditShaderMetadata(id);
-                    else if(cmd==1||cmd==2) SearchShaderFile(hwnd,file,cmd==2);
-                    else if(cmd==3) CopyShaderFile(hwnd,file);
+                    if(cmd==0) pThis->OpenShaderParameters(id);
+                    else if(cmd==1) pThis->EditShaderMetadata(id);
+                    else if(cmd==2||cmd==3) SearchShaderFile(hwnd,file,cmd==3);
+                    else if(cmd==4) CopyShaderFile(hwnd,file);
                     break;
                 }
         }

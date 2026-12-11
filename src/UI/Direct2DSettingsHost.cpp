@@ -309,6 +309,7 @@ struct HitRegion
         PopupDrag,
         ShaderItem,
         ShaderToggle,
+        ShaderOptions,
         TabClose,
         ChoiceTab,
         CardTab,
@@ -806,7 +807,7 @@ class Direct2DHostWindow
         int id = -1;
         if (!(flags & (MK_LBUTTON | MK_RBUTTON)) && m_deleteTab.empty())
             for (const auto& h : m_hitRegions)
-                if ((h.type == HitRegion::ShaderItem || h.type == HitRegion::ShaderFilter) && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom) { id=h.type==HitRegion::ShaderFilter ? -2 : h.pageIndex; break; }
+                if ((h.type == HitRegion::ShaderOptions || h.type == HitRegion::ShaderItem || h.type == HitRegion::ShaderFilter) && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom) { id=h.type==HitRegion::ShaderOptions ? -3 : h.type==HitRegion::ShaderFilter ? -2 : h.pageIndex; break; }
         if (id == m_tooltipShader) return;
         HideShaderTooltip();
         m_tooltipShader = id;
@@ -816,10 +817,11 @@ class Direct2DHostWindow
     {
         KillTimer(m_hwnd, 21);
         const int id = m_tooltipShader;
-        if (id != -2 && (id < 0 || !ShaderListed(id))) return;
+        if (id != -3 && id != -2 && (id < 0 || !ShaderListed(id))) return;
         POINT p = {}; GetCursorPos(&p);
         if (WindowFromPoint(p) != m_hwnd) return;
-        if(id==-2) m_shaderTooltipText=L"Sort or filter the shader list by category, processing stage, or enabled status. Sorting does not change the rendering chain.";
+        if(id==-3) m_shaderTooltipText=Tr(L"Show Customizable Options");
+        else if(id==-2) m_shaderTooltipText=L"Sort or filter the shader list by category, processing stage, or enabled status. Sorting does not change the rendering chain.";
         else {
         m_shaderTooltipText = ShaderDisplayName(id) + L"\n" + ShaderDescription(id) + L"\nCategory: ";
         m_shaderTooltipText += CategoryText(id);
@@ -1784,8 +1786,8 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     if (!window) return;
     frame->owned = true;
     auto* f = frame.release();
-    f->ok = CreateWindowW(L"BUTTON",Tr(L"OK").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(IDOK),module,nullptr);
-    f->cancel = CreateWindowW(L"BUTTON",Tr(L"Cancel").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(IDCANCEL),module,nullptr);
+    f->ok = CreateWindowW(L"BUTTON",Tr(L"OK").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDOK)),module,nullptr);
+    f->cancel = CreateWindowW(L"BUTTON",Tr(L"Cancel").c_str(),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,0,0,0,0,window,reinterpret_cast<HMENU>(INT_PTR(IDCANCEL)),module,nullptr);
     auto* child = new Direct2DHostWindow(nullptr,&f->draft,true,true,id);
     child->m_preview = [f](const PlaceboSettings& next) -> HRESULT
     {
@@ -2657,7 +2659,7 @@ void Direct2DHostWindow::Render()
 
     // One shared set of responsive bounds for fixed headings and scrolling rows.
     const float rowLeft = contentX + 6.f, rowRight = contentX + contentW - 20.f;
-    const float stageRight = rowRight - 56.f;
+    const float stageRight = rowRight - 80.f;
     const float stageLeft = stageRight - std::min(140.f, std::max(0.f,(rowRight-rowLeft-58.f)*.28f));
     // Keep Category at the visual midpoint of the Shader and Stage labels,
     // not the midpoint of a right-aligned allocation of remaining space.
@@ -2827,6 +2829,20 @@ void Direct2DHostWindow::Render()
             m_pRenderTarget->FillEllipse(
                 D2D1::Ellipse(D2D1::Point2F(on ? track.right - 9 : track.left + 9, track.top + 9), 6, 6),
                 m_brushSliderThumb.Get());
+            // External-window shortcut, independent of the enable switch.
+            const float ix = track.left - 15.f, iy = track.top + 9.f;
+            const auto line = [&](float x1,float y1,float x2,float y2)
+            {
+                m_pRenderTarget->DrawLine(D2D1::Point2F(ix+x1,iy+y1),
+                    D2D1::Point2F(ix+x2,iy+y2),m_brushTextMain.Get(),1.5f);
+            };
+            line(2,1,2,4); line(2,4,-5,4); line(-5,4,-5,-3); line(-5,-3,-2,-3);
+            line(-1,1,5,-5); line(1,-5,5,-5); line(5,-5,5,-1);
+            HitRegion options;
+            options.type = HitRegion::ShaderOptions;
+            options.pageIndex = id;
+            options.rect = D2D1::RectF(ix-10,iy-11,ix+10,iy+11);
+            m_hitRegions.push_back(options);
             HitRegion toggle;
             toggle.type = HitRegion::ShaderToggle;
             // Hug the track so hover and press feedback draw a capsule.
@@ -4991,6 +5007,11 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             SetShaderRowsFromX(x);
             return;
         }
+        else if (h.type == HitRegion::ShaderOptions)
+        {
+            OpenShaderParameters(h.pageIndex);
+            return;
+        }
         else if (h.type == HitRegion::ShaderToggle)
         {
             auto& shader = m_pSettings->userShaders.shaders[h.pageIndex];
@@ -5687,6 +5708,10 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                 return 0;
             float x = float(GET_X_LPARAM(lParam)) / pThis->Scale(), y = float(GET_Y_LPARAM(lParam)) / pThis->Scale();
             bool toggled = false;
+            for (const auto& h : pThis->m_hitRegions)
+                if (h.type == HitRegion::ShaderOptions && x >= h.rect.left && x <= h.rect.right &&
+                    y >= h.rect.top && y <= h.rect.bottom)
+                    return 0;
             for (const auto& h : pThis->m_hitRegions)
                 if (h.type == HitRegion::ShaderItem && x >= h.rect.left && x <= h.rect.right && y >= h.rect.top &&
                     y <= h.rect.bottom)

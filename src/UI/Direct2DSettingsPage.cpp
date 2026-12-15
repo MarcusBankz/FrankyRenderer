@@ -78,8 +78,8 @@ HRESULT Direct2DSettingsPage::OnActivate()
     {
         frame.BeginOpening(m_Dlg);
         PostMessageW(m_Dlg, WM_APP + 304, 0, 0);
-        // The retained configuration object forwards to the current playing peer
-        // after graph replacement. Keep this view and its navigation state alive.
+        if (InGraph(config))
+            SetTimer(m_Dlg, GraphTimer, 500, nullptr);
     }
     return view ? S_OK : E_FAIL;
 }
@@ -138,8 +138,13 @@ INT_PTR Direct2DSettingsPage::OnReceiveMessage(HWND h, UINT msg, WPARAM w, LPARA
         frame.FinishOpening();
         return TRUE;
     }
-    // A graph transition is not a close request. The frame's owner subclass
-    // handles player shutdown; configuration calls route through PlayingPeer.
+    // Close the settings page when its original renderer leaves the graph.
+    if (msg == WM_TIMER && w == GraphTimer)
+    {
+        if (!InGraph(config))
+            frame.Close();
+        return TRUE;
+    }
     if (msg == WM_WINDOWPOSCHANGED || msg == WM_SHOWWINDOW)
         frame.Refresh();
     return CBasePropertyPage::OnReceiveMessage(h, msg, w, l);

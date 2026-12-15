@@ -7,6 +7,7 @@
 // every run starts cold.
 // Run through Tests/run_tests.py --resize-shaders (it uses test settings).
 #include "Renderer/Backend.h"
+#include "Renderer/MediaFormat.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstdio>
@@ -170,7 +171,7 @@ int main()
         {
             SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             std::wstring text;
-            // The shader is prepared on a worker first, then runs.
+            // The shader compiles in the background first, then runs.
             for (int i = 0; i < 300; i++)
             {
                 Check(SUCCEEDED(b.Upload(f, data.data(), data.size())), "upload");
@@ -204,5 +205,189 @@ int main()
         DestroyWindow(window);
     }
     puts("PASS Ctrl+J names the scaler that runs after a scaling shader");
+
+    // Issue #79: 1440x1080 from LAV in rows of 1472 (our 64-byte row
+    // request), pillarboxed in 4K. RAVU Zoom writes the output size; with the
+    // padding in the picture its output was too narrow and the main scaler
+    // stretched it afterwards.
+    {
+        VIDEOINFOHEADER2 info = {};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = 1472;
+        info.bmiHeader.biHeight = 1080;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 12;
+        info.bmiHeader.biCompression = MAKEFOURCC('N', 'V', '1', '2');
+        info.rcSource = info.rcTarget = {0, 0, 1440, 1080};
+        info.dwPictAspectRatioX = 4;
+        info.dwPictAspectRatioY = 3;
+        AM_MEDIA_TYPE type = {};
+        type.majortype = MEDIATYPE_Video;
+        type.subtype = MEDIASUBTYPE_NV12;
+        type.formattype = FORMAT_VideoInfo2;
+        type.cbFormat = sizeof(info);
+        type.pbFormat = reinterpret_cast<BYTE*>(&info);
+        MediaFormat format;
+        Check(SUCCEEDED(ParseFormat(type, format)) && format.frame.stride == 1472, "padded LAV type");
+        int ravu = 0;
+        while (ravu < ShaderCount && strcmp(ShaderCatalog[ravu].file, "ravu_zoom_ar_r2.glsl"))
+            ++ravu;
+        Check(ravu < ShaderCount, "RAVU Zoom AR listed");
+        HWND window = CreateWindowExW(
+            0, wc.lpszClassName, L"Padded rows", WS_POPUP, 0, 0, 3840, 2160, nullptr, nullptr, wc.hInstance, nullptr);
+        Check(window != nullptr, "hidden test window");
+        PlaceboBackend b;
+        RenderSettings s;
+        s.userShaders.shaders[ravu].enabled = 1;
+        Check(SUCCEEDED(b.SetSettings(s)), "settings");
+        Check(SUCCEEDED(b.SetWindow(window)), "window");
+        Check(b.EnsureDevice() != nullptr, "device");
+        b.ShowStatistics(true);
+        b.SetGeometry(format.source, RECT{480, 0, 3360, 2160});
+        VideoFrame f = format.frame;
+        f.color = pl_color_space_bt709;
+        std::vector<uint8_t> data(size_t(f.stride) * 1080 * 3 / 2, 128);
+        for (size_t i = 0; i < size_t(f.stride) * 1080; i++)
+            data[i] = uint8_t(16 + i * 13 % 219);
+        std::wstring text;
+        for (int i = 0; i < 300; i++)
+        {
+            Check(SUCCEEDED(b.Upload(f, data.data(), data.size())), "upload");
+            Check(SUCCEEDED(b.Present()), "present");
+            text = b.StatisticsSnapshot();
+            if (i > 30 && text.find(L"(preparing)") == text.npos && text.find(L"RAVU") != text.npos)
+                break;
+            Sleep(20);
+        }
+        const auto at = text.find(L"Image\t");
+        const auto line = at == text.npos ? std::wstring() : text.substr(at, text.find(L'\n', at) - at);
+        printf("1440x1080 in rows of 1472, RAVU Zoom to 2880x2160: %ls\n", line.c_str());
+        Check(line.find(L"Upscaler: skipped (done by shader)") != line.npos,
+              "RAVU Zoom fills the output; no scaler after it");
+        b.SetWindow(nullptr);
+        DestroyWindow(window);
+    }
+    puts("PASS padded rows: RAVU Zoom output needs no scaler after it (issue #79)");
+
+    // Issue #78: Windows HDR switched off in a small window, where enlarging
+    // shaders are off (//!WHEN), then full screen: ArtCNN for the new output
+    // and size compiles in the background while the picture goes on plainly;
+    // compiled on the playing thread it froze the picture for seconds.
+    // Measured against the same steps without the shader.
+    {
+        int artcnn = 0;
+        while (artcnn < ShaderCount && strcmp(ShaderCatalog[artcnn].file, "ArtCNN_C4F16.glsl"))
+            ++artcnn;
+        Check(artcnn < ShaderCount, "ArtCNN listed");
+        const int screenW = GetSystemMetrics(SM_CXSCREEN), screenH = GetSystemMetrics(SM_CYSCREEN);
+        double stalls[2] = {};
+        for (const bool shader : {false, true})
+        {
+            HWND window = CreateWindowExW(0,
+                                          wc.lpszClassName,
+                                          L"Output change",
+                                          WS_POPUP,
+                                          0,
+                                          0,
+                                          1280,
+                                          720,
+                                          nullptr,
+                                          nullptr,
+                                          wc.hInstance,
+                                          nullptr);
+            Check(window != nullptr, "hidden test window");
+            PlaceboBackend b;
+            RenderSettings s;
+            s.userShaders.shaders[artcnn].enabled = shader;
+            s.rtxHdr = true;
+            Check(SUCCEEDED(b.SetSettings(s)), "settings");
+            b.SetDisplayHdrState(1, true);
+            Check(SUCCEEDED(b.SetWindow(window)), "window");
+            ID3D11Device* device = b.EnsureDevice();
+            Check(device != nullptr, "device");
+            b.ShowStatistics(true);
+            ComPtr<ID3D11DeviceContext> context;
+            device->GetImmediateContext(&context);
+            D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+            ComPtr<ID3D11Query> done;
+            device->CreateQuery(&qd, &done);
+            VideoFrame f;
+            f.width = 1920;
+            f.height = 1080;
+            f.stride = 1920;
+            f.format = PixelFormat::NV12;
+            f.color = pl_color_space_bt709;
+            std::vector<uint8_t> data(1920 * 1080 * 3 / 2, 128);
+            for (size_t i = 0; i < 1920 * 1080; i++)
+                data[i] = uint8_t(16 + i * 11 % 219);
+            auto present = [&]
+            {
+                Check(SUCCEEDED(b.Upload(f, data.data(), data.size())), "upload");
+                const double start = Now();
+                Check(SUCCEEDED(b.Present()), "present");
+                context->End(done.Get());
+                BOOL flag;
+                while (context->GetData(done.Get(), &flag, sizeof(flag), 0) == S_FALSE)
+                    ;
+                return Now() - start;
+            };
+            // Playback in the window until the shaders are compiled.
+            std::wstring text;
+            const auto settle = [&]
+            {
+                for (int i = 0; i < 1500; i++)
+                {
+                    present();
+                    text = b.StatisticsSnapshot();
+                    if (i > 30 && text.find(L"(preparing)") == text.npos)
+                        break;
+                    Sleep(20);
+                }
+            };
+            settle();
+            const auto at = text.find(L"RTX Video\t");
+            const std::wstring rtxRow = at == text.npos ? L"-" : text.substr(at, text.find(L'\n', at) - at);
+            // Windows HDR off in the window, then full screen.
+            b.SetDisplayHdrState(0, true);
+            settle();
+            SetWindowPos(window, nullptr, 0, 0, screenW, screenH, SWP_NOZORDER | SWP_NOACTIVATE);
+            // The picture goes on plainly until ArtCNN is compiled.
+            double worst = 0;
+            int plain = 0;
+            for (int i = 0; i < 3000; i++)
+            {
+                worst = std::max(worst, present());
+                text = b.StatisticsSnapshot();
+                const bool preparing = text.find(L"(preparing)") != text.npos;
+                plain += preparing;
+                if (!preparing && i >= 15)
+                    break;
+                Sleep(20);
+            }
+            Check(!shader || (text.find(L"ArtCNN") != text.npos && text.find(L"(off at this size)") == text.npos &&
+                              text.find(L"(preparing)") == text.npos),
+                  "ArtCNN runs at full screen");
+            stalls[shader] = worst;
+            // A try that met a shader still compiling is no error (issue #82
+            // log: "incompatible signature" at each new size).
+            const auto error = b.LastError();
+            if (!error.empty())
+                printf("libplacebo error: %s\n", error.c_str());
+            Check(error.empty(), "renders that wait for a compiling shader log no error");
+            printf("Windows HDR off in a window, then full screen %dx%d %s: longest picture %.1f ms, %d plain "
+                   "pictures while compiling (before: %ls)\n",
+                   screenW,
+                   screenH,
+                   shader ? "with ArtCNN" : "without shaders",
+                   worst,
+                   plain,
+                   rtxRow.c_str());
+            b.SetWindow(nullptr);
+            DestroyWindow(window);
+        }
+        // ArtCNN compiled on the playing thread added seconds.
+        Check(stalls[1] < stalls[0] + 250, "full screen after a new output compiles no shader during playback");
+    }
+    puts("PASS a new output compiles the shaders in the background");
     return 0;
 }

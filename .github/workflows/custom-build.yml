@@ -2,7 +2,7 @@ name: Build custom FrankyRenderer
 
 on:
   push:
-    branches: [custom-visible-shader-rows]
+    branches: [ui-only-no-window-persistence]
   workflow_dispatch:
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
         shell: cmd
         env:
           FRANKY_CHANNEL: stable
-          FRANKY_BUILD_ID: custom-visible-shader-rows
+          FRANKY_BUILD_ID: ui-only-no-window-persistence
         run: build.cmd
       - name: Run non-GPU regression checks
         shell: cmd

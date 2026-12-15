@@ -1138,7 +1138,11 @@ VIDEOINFOHEADER* VideoControl::GetVideoFormat()
     // height (top-down RGB such as screen recordings) made it skip every
     // destination rectangle after the first one (issue 54).
     reported = owner->format.basic;
-    reported.bmiHeader.biHeight = std::abs(reported.bmiHeader.biHeight);
+    // Upstream 9d7fd2a: report the visible picture, not padded decoder rows.
+    const RECT& picture = owner->format.source;
+    reported.bmiHeader.biWidth = picture.right - picture.left;
+    reported.bmiHeader.biHeight = picture.bottom - picture.top;
+    reported.rcSource = {0, 0, reported.bmiHeader.biWidth, reported.bmiHeader.biHeight};
     return &reported;
 }
 
@@ -1172,7 +1176,8 @@ HRESULT VideoControl::GetStaticImage(long* size, long* image)
 {
     if (!size)
         return E_POINTER;
-    const int width = owner->format.frame.width, height = owner->format.frame.height;
+    const RECT& picture = owner->format.source;
+    const int width = picture.right - picture.left, height = picture.bottom - picture.top;
     if (width <= 0 || height <= 0)
         return VFW_E_NOT_CONNECTED;
     const uint64_t bytes = sizeof(BITMAPINFOHEADER) + uint64_t(width) * height * 4;

@@ -2599,6 +2599,30 @@ void Renderer::ExcludeWait(int64_t begin)
 
 // Waits until a QPC moment; false when Stop or a flush releases the
 // streaming thread (the base class's thread signal) before it.
+// Upstream 83708cc: do not hold the base renderer locks during timed
+// presentation waits. Reacquire in the base class's order.
+struct BaseLocksReleased
+{
+    CCritSec& interfaceLock;
+    CCritSec& rendererLock;
+
+    BaseLocksReleased(CCritSec& interfaceLock, CCritSec& rendererLock)
+        : interfaceLock(interfaceLock), rendererLock(rendererLock)
+    {
+        rendererLock.Unlock();
+        interfaceLock.Unlock();
+    }
+
+    ~BaseLocksReleased()
+    {
+        interfaceLock.Lock();
+        rendererLock.Lock();
+    }
+
+    BaseLocksReleased(const BaseLocksReleased&) = delete;
+    BaseLocksReleased& operator=(const BaseLocksReleased&) = delete;
+};
+
 bool Renderer::WaitForPresent(int64_t until)
 {
     LARGE_INTEGER now = {}, frequency = {};
@@ -2902,7 +2926,10 @@ HRESULT Renderer::DoRenderSample(IMediaSample* sample)
     {
         LARGE_INTEGER waitBegin = {};
         QueryPerformanceCounter(&waitBegin);
-        tickOnTime = WaitForQpc(field->presentQpc, field->deadlineQpc);
+        {
+            BaseLocksReleased released(m_InterfaceLock, m_RendererLock);
+            tickOnTime = WaitForQpc(field->presentQpc, field->deadlineQpc);
+        }
         ExcludeWait(waitBegin.QuadPart);
     }
     if (!tickOnTime)
@@ -2923,6 +2950,7 @@ HRESULT Renderer::DoRenderSample(IMediaSample* sample)
         hr = backend.Present(true);
         if (SUCCEEDED(hr))
         {
+            BaseLocksReleased released(m_InterfaceLock, m_RendererLock);
             LARGE_INTEGER waitBegin = {};
             QueryPerformanceCounter(&waitBegin);
             WaitForPresent(presentAt);

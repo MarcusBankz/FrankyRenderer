@@ -102,9 +102,9 @@ struct RenderSettings
     int statisticsTextScale = 100; // statistics text size in percent of the automatic size
     std::optional<ScalingSettings> scaling;
     float motionRadius = 0;
-    bool iccEnabled = false, lutEnabled = false;
+    bool iccEnabled = false, lutEnabled = false, hdrLutEnabled = false;
     int iccIntent = 0;
-    std::wstring iccPath, lutPath;
+    std::wstring iccPath, lutPath, hdrLutPath;
 };
 
 struct MeasurementSnapshot

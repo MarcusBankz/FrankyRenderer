@@ -35,6 +35,8 @@ struct PlaceboSettings
     BOOL iccEnabled = FALSE, lutEnabled = FALSE;
     int iccIntent = 0;
     wchar_t iccPath[1024] = {}, lutPath[1024] = {};
+    BOOL hdrLutEnabled = FALSE;
+    wchar_t hdrLutPath[1024] = {};
     BOOL adaptiveSharpen = FALSE;
     float sharpenStrength = .5f;
     BOOL smoothMotion = FALSE;

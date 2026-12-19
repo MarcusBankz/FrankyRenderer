@@ -156,6 +156,8 @@ static PlaceboSettings Salvage(const PlaceboSettings& loaded)
         GROUP(memcpy(d.lutPath, s.lutPath, sizeof(d.lutPath)); d.lutEnabled = s.lutEnabled),
         COPY_TEXT(lutPath),
         FIELD(lutFromFolder),
+        GROUP(memcpy(d.hdrLutPath, s.hdrLutPath, sizeof(d.hdrLutPath)); d.hdrLutEnabled = s.hdrLutEnabled),
+        COPY_TEXT(hdrLutPath),
         FIELD(adaptiveSharpen),
         FIELD(sharpenStrength),
         FIELD(smoothMotion),
@@ -405,6 +407,8 @@ PlaceboSettings LoadSettings(const std::wstring& display)
     Bool(key, L"LUTFromFolder", settings.lutFromFolder);
     Path(key, L"ICCPath", settings.iccPath);
     Path(key, L"LUTPath", settings.lutPath);
+    Bool(key, L"HDRLUTEnabled", settings.hdrLutEnabled);
+    Path(key, L"HDRLUTPath", settings.hdrLutPath);
     {
         DWORD saved = 0, type = 0, bytes = 4;
         if (key.Query(L"Deband", &type, reinterpret_cast<BYTE*>(&saved), &bytes) == ERROR_SUCCESS &&
@@ -566,6 +570,8 @@ PlaceboSettings LoadSettings(const std::wstring& display)
         settings.iccEnabled = FALSE;
     if (settings.lutEnabled && !settings.lutPath[0])
         settings.lutEnabled = FALSE;
+    if (settings.hdrLutEnabled && !settings.hdrLutPath[0])
+        settings.hdrLutEnabled = FALSE;
     NormalizeLegacyHdrSettings(settings);
     if (FAILED(ValidateSettings(settings)))
         return Salvage(settings);
@@ -637,7 +643,8 @@ HRESULT ValidateSettings(const PlaceboSettings& s)
         return E_INVALIDARG;
     if (s.iccIntent < 0 || s.iccIntent > 1 || wcsnlen_s(s.iccPath, 1024) >= 1024 ||
         wcsnlen_s(s.lutPath, 1024) >= 1024 || (s.iccEnabled && !s.iccPath[0]) || (s.lutEnabled && !s.lutPath[0]) ||
-        s.lutFromFolder < 0 || s.lutFromFolder > 1)
+        s.lutFromFolder < 0 || s.lutFromFolder > 1 || wcsnlen_s(s.hdrLutPath, 1024) >= 1024 ||
+        (s.hdrLutEnabled != FALSE && s.hdrLutEnabled != TRUE) || (s.hdrLutEnabled && !s.hdrLutPath[0]))
         return E_INVALIDARG;
     if (s.toneMapping < 0 || s.toneMapping >= static_cast<int>(std::size(ToneChoices)))
         return E_INVALIDARG;
@@ -726,6 +733,8 @@ RenderSettings BackendSettings(const PlaceboSettings& s)
     out.iccIntent = s.iccIntent;
     out.iccPath = s.iccPath;
     out.lutPath = s.lutPath;
+    out.hdrLutEnabled = !!s.hdrLutEnabled;
+    out.hdrLutPath = s.hdrLutPath;
     out.outputFormat = s.outputFormat;
     out.chromaUpscaler = s.chromaScaler ? ScalerChoices[s.chromaScaler - 1].name : "auto";
     out.saturation = s.saturation;
@@ -898,6 +907,8 @@ static HRESULT WriteSettings(const PlaceboSettings& s)
     save(L"ICCIntent", REG_DWORD, &s.iccIntent, 4);
     save(L"ICCPath", REG_SZ, s.iccPath, static_cast<DWORD>((wcslen(s.iccPath) + 1) * 2));
     save(L"LUTPath", REG_SZ, s.lutPath, static_cast<DWORD>((wcslen(s.lutPath) + 1) * 2));
+    save(L"HDRLUTEnabled", REG_DWORD, &s.hdrLutEnabled, 4);
+    save(L"HDRLUTPath", REG_SZ, s.hdrLutPath, static_cast<DWORD>((wcslen(s.hdrLutPath) + 1) * 2));
     save(L"FieldOverride", REG_DWORD, &s.fieldOverride, 4);
     save(L"Deband", REG_DWORD, &s.deband, 4);
     save(L"HDRPassthrough", REG_DWORD, &s.hdrPassthrough, 4);

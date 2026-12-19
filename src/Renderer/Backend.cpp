@@ -1634,9 +1634,15 @@ struct PlaceboBackend::State
                                                    : L"crop on");
         }
         row(L"Profile") << (contentProfile.empty() ? L"Main" : contentProfile);
-        // Which 3D LUT applies: the configured one or the one from the video's folder.
-        if (settings.lutEnabled && colors && colors->lut)
-            row(L"3D LUT") << std::filesystem::path(settings.lutPath).filename().wstring();
+        // The 3D LUT that applies to this output: the SDR one (configured or
+        // from the video's folder) or the HDR one.
+        if (pl_color_space_is_hdr(&output.color) ? settings.hdrLutEnabled && colors && colors->hdrLut
+                                                 : settings.lutEnabled && colors && colors->lut)
+            row(L"3D LUT") << std::filesystem::path(pl_color_space_is_hdr(&output.color) ? settings.hdrLutPath
+                                                                                         : settings.lutPath)
+                                  .filename()
+                                  .wstring()
+                           << (pl_color_space_is_hdr(&output.color) ? L" (HDR)" : L" (SDR)");
         row(L"Transfer") << (statisticsDirect ? L"D3D11 texture (GPU direct)" : L"CPU memory → GPU upload");
 
         heading(L"Performance");
@@ -2320,6 +2326,13 @@ struct PlaceboBackend::State
         {
             target.icc = colors->icc;
             target.lut = colors->lut;
+            target.lut_type = PL_LUT_NATIVE;
+        }
+        // Windows HDR output: its own LUT on the final PQ BT.2020 signal, like
+        // mpv's --target-lut. A 16-bit output renders that signal first too.
+        if (hdrOutput && colors && colors->hdrLut)
+        {
+            target.lut = colors->hdrLut;
             target.lut_type = PL_LUT_NATIVE;
         }
         if (windowGeometry && !IsRectEmpty(&targetRect))

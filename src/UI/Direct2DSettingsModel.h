@@ -959,10 +959,12 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
         hdrSdr.enabled = [&s] { return !s.iccEnabled; };
         g.controls.push_back(std::move(hdrSdr));
         auto& c = card(p, L"ICC Profile");
-        auto browse = [&s](bool icc, HWND owner)
+        auto browse = [&s](bool icc, HWND owner, wchar_t* target = nullptr)
         {
+            if (!target)
+                target = icc ? s.iccPath : s.lutPath;
             wchar_t path[1024];
-            wcscpy_s(path, icc ? s.iccPath : s.lutPath);
+            wcscpy_s(path, target);
             OPENFILENAMEW dialog = {sizeof(dialog)};
             dialog.hwndOwner = owner;
             dialog.lpstrFile = path;
@@ -971,7 +973,7 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
                 icc ? L"ICC profiles\0*.icc;*.icm\0All files\0*.*\0" : L"3D LUT\0*.cube\0All files\0*.*\0";
             dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
             if (GetOpenFileNameW(&dialog))
-                wcscpy_s(icc ? s.iccPath : s.lutPath, 1024, path);
+                wcscpy_s(target, 1024, path);
         };
         auto n = D2DAction(L"ICC Profile File", L"Browse…", [browse](HWND h) { browse(true, h); });
         n.detail = [&s] { return std::wstring(s.iccPath); };
@@ -992,6 +994,15 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
                                      L"Uses a .cube file next to the video: first one named like the video, else "
                                      L"the folder's only one. Otherwise the LUT above."));
         extra(l, 14);
+        auto& hl = card(p,
+                        L"HDR 3D LUT",
+                        L"For Windows HDR output: applied to the final PQ BT.2020 signal. The 3D LUT above applies "
+                        L"to SDR output.");
+        n = D2DAction(L"HDR LUT File", L"Browse…", [browse, &s](HWND h) { browse(false, h, s.hdrLutPath); });
+        n.detail = [&s] { return std::wstring(s.hdrLutPath); };
+        n.reset = [&s] { s.hdrLutPath[0] = 0; };
+        hl.controls.push_back(std::move(n));
+        hl.controls.push_back(D2DBool(s, L"Enable HDR 3D LUT", &s.hdrLutEnabled));
     }
     {
         auto& p = page(L"Shaders",

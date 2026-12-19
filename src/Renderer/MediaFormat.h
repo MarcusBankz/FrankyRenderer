@@ -48,7 +48,6 @@ inline void DropHdrMetadataOfSdr(VideoFrame& frame)
     if (frame.dovi || pl_color_transfer_is_hdr(frame.color.transfer))
         return;
     frame.color.hdr = {};
-    frame.hdr10Plus = false;
 }
 
 // True when the decoder attached Dolby Vision metadata to this sample.

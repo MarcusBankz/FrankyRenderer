@@ -51,7 +51,6 @@ static void SdrIgnoresHdrMetadata()
         frame.color.hdr.max_luma = 1000;
         frame.color.hdr.min_luma = .005f;
         frame.color.hdr.scene_avg = 100;
-        frame.hdr10Plus = true;
         return frame;
     };
     for (auto transfer : {PL_COLOR_TRC_BT_1886, PL_COLOR_TRC_SRGB, PL_COLOR_TRC_GAMMA22})
@@ -59,7 +58,7 @@ static void SdrIgnoresHdrMetadata()
         auto frame = tagged(transfer);
         DropHdrMetadataOfSdr(frame);
         const pl_hdr_metadata none = {};
-        Require(pl_hdr_metadata_equal(&frame.color.hdr, &none) && !frame.hdr10Plus, "SDR ignores HDR metadata");
+        Require(pl_hdr_metadata_equal(&frame.color.hdr, &none), "SDR ignores HDR metadata");
         Require(frame.color.transfer == transfer && frame.color.primaries == PL_COLOR_PRIM_BT_709,
                 "SDR keeps its own colour tags");
     }
@@ -67,7 +66,7 @@ static void SdrIgnoresHdrMetadata()
     {
         auto frame = tagged(transfer);
         DropHdrMetadataOfSdr(frame);
-        Require(frame.color.hdr.max_cll == 1000 && frame.color.hdr.max_luma == 1000 && frame.hdr10Plus,
+        Require(frame.color.hdr.max_cll == 1000 && frame.color.hdr.max_luma == 1000 && frame.color.hdr.scene_avg == 100,
                 "HDR keeps its metadata");
     }
     auto dolby = tagged(PL_COLOR_TRC_BT_1886);

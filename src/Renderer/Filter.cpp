@@ -1553,6 +1553,7 @@ HRESULT Renderer::BreakConnect()
     ClearInbound();
     dv.Cancel();
     dv.Disconnect();
+    ContentProfiles::ForgetPlaying(contentPath, contentBluray.id);
     SetPreviewed(nullptr);
     ClearFileMetadata();
     backend.SetSourceCodec({});
@@ -4372,13 +4373,17 @@ bool Renderer::SelectContentProfile(const wchar_t* display)
 {
     const auto profiles = ContentProfiles::Load();
     const auto* automatic = ContentProfiles::Match(profiles, contentPath, display);
+    const auto* owner = contentBluray.id.empty() ? ContentProfiles::FileOwner(profiles, contentPath)
+                                                 : ContentProfiles::BlurayOwner(profiles, contentBluray.id);
+    if (owner && ContentProfiles::AllowsDisplay(*owner, display))
+        automatic = owner;
     // The menu shows the profile of the playing video and may preview another
     // one on it. A renderer the player creates only for the menu has no video
     // and stays out of both.
     std::wstring preview;
     if (m_pGraph)
     {
-        ContentProfiles::PublishPlaying(contentPath, automatic ? automatic->name : L"");
+        ContentProfiles::PublishPlaying(contentPath, automatic ? automatic->name : L"", contentBluray);
         preview = ContentProfiles::Preview(contentPath);
     }
     // A profile chosen with the shortcut, unless the menu previews one.
@@ -4408,7 +4413,9 @@ void Renderer::UpdateContentProfile(IPin* peer)
     if (path.empty())
         path = SourcePath(m_pGraph, nullptr);
     // A profile chosen by shortcut belongs to the file it was chosen for.
-    const bool newFile = path != contentPath;
+    auto bluray = BlurayDisc::Identify(path);
+    const bool newFile = path != contentPath || bluray.id != contentBluray.id;
+    contentBluray = std::move(bluray);
     if (newFile)
     {
         forcedProfile.clear();

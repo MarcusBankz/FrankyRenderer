@@ -51,6 +51,22 @@ int wmain()
         Require(Resolve(profiles, L"", L"D:\\Anime\\x.mkv", tv) == &profiles[0],
                 "Folder did not decide without a preview");
 
+        {
+            Profile specific;
+            specific.name = L"Specific";
+            specific.files = {L"Film.mkv"};
+            specific.blurays = {{std::wstring(64, L'a'), L"Disc"}};
+            const std::vector<Profile> list{specific};
+            Require(FileOwner(list, L"E:/Movies/FILM.MKV") == &list[0], "File owner follows file name");
+            Require(!FileOwner(list, L"Other.mkv"), "Unlisted file has no owner");
+            Require(BlurayOwner(list, specific.blurays[0].id) == &list[0], "Disc owner found");
+            Require(SplitBlurays(JoinBlurays(specific.blurays)).size() == 1, "Disc list round trip");
+            PublishPlaying(L"D:/BDMV/PLAYLIST/00001.mpls", L"", specific.blurays[0]);
+            Require(PlayingFile().empty(), "Disc playlist is not a file");
+            ForgetPlaying(L"D:/BDMV/PLAYLIST/00001.mpls", specific.blurays[0].id);
+            Require(PlayingBluray().id.empty(), "Closed disc cleared");
+        }
+
         // The menu previews only on the video that was playing when it chose.
         PublishPlaying(L"D:\\Anime\\x.mkv", L"Anime");
         Require(PlayingProfile() == L"Anime", "Playing profile was not published");

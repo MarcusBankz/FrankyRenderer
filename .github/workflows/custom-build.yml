@@ -67,7 +67,7 @@ jobs:
       - name: Package and verify ZIP
         env:
           CHANNEL: stable
-          BUILD_ID: custom-visible-shader-rows
+          BUILD_ID: ui-only-no-window-persistence
         run: |
           $arguments = @('src/Tools/package_release.py', '--output', 'releases/ci', '--channel', $env:CHANNEL)
           if ($env:CHANNEL -eq 'nightly') { $arguments += @('--build-id', $env:BUILD_ID) }

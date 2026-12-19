@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <string>
+#include <mutex>
 
 // Keyboard shortcuts for the playing video. One combination per action, the
 // same for every display and profile, stored in HKCU\...\Shortcuts. Only
@@ -176,10 +177,12 @@ inline std::wstring KeyPath()
 }
 
 using Table = std::array<DWORD, Count>;
+inline std::recursive_mutex g_lock;
 
 // Saved combinations; a missing value keeps the default, 0 means none.
 inline Table Load()
 {
+    std::lock_guard guard(g_lock);
     Table table;
     const auto key = SettingsStore::At(KeyPath());
     for (int i = 0; i < Count; ++i)
@@ -198,8 +201,9 @@ inline Table Load()
 inline uint64_t g_cachedAt = 0;
 inline Table g_cache = {};
 
-inline const Table& Cached()
+inline Table Cached()
 {
+    std::lock_guard guard(g_lock);
     const uint64_t now = GetTickCount64();
     if (!g_cachedAt || now - g_cachedAt > 1000)
     {
@@ -281,6 +285,7 @@ inline bool Parse(const std::wstring& text, Custom& out)
 
 inline std::vector<Custom> LoadCustom()
 {
+    std::lock_guard guard(g_lock);
     std::vector<Custom> list;
     const auto key = SettingsStore::At(CustomPath());
     for (int i = 0;; ++i)
@@ -300,8 +305,9 @@ inline std::vector<Custom> LoadCustom()
 inline uint64_t g_customAt = 0;
 inline std::vector<Custom> g_custom;
 
-inline const std::vector<Custom>& CachedCustom()
+inline std::vector<Custom> CachedCustom()
 {
+    std::lock_guard guard(g_lock);
     const uint64_t now = GetTickCount64();
     if (!g_customAt || now - g_customAt > 1000)
     {
@@ -313,6 +319,7 @@ inline const std::vector<Custom>& CachedCustom()
 
 inline bool SaveCustom(const std::vector<Custom>& list)
 {
+    std::lock_guard guard(g_lock);
     SettingsStore::Batch batch;
     SettingsStore::DeleteTree(CustomPath());
     SettingsStore::Key key;
@@ -333,6 +340,7 @@ inline bool SaveCustom(const std::vector<Custom>& list)
 // entry (Count + its index), or -1.
 inline int FindAny(DWORD combo)
 {
+    std::lock_guard guard(g_lock);
     if (const int fixed = Find(Cached(), combo); fixed >= 0)
         return fixed;
     if (!Key(combo))
@@ -362,6 +370,7 @@ inline DWORD CustomCombo(const Custom& target)
 // that already uses it (as FindAny), else -1 after saving.
 inline int AssignTarget(const Custom& target, DWORD combo)
 {
+    std::lock_guard guard(g_lock);
     auto list = LoadCustom();
     const auto at = std::find_if(list.begin(), list.end(), [&](const Custom& c) { return SameTarget(c, target); });
     const int self = at == list.end() ? -1 : Count + int(at - list.begin());
@@ -386,10 +395,22 @@ inline int AssignTarget(const Custom& target, DWORD combo)
     return -1;
 }
 
+// Check a proposed target without changing any saved assignment.
+inline int TargetConflict(const Custom& target, DWORD combo)
+{
+    std::lock_guard guard(g_lock);
+    const int other = FindAny(combo);
+    if (other < Count) return other;
+    const auto list = CachedCustom();
+    const size_t index = size_t(other - Count);
+    return index < list.size() && SameTarget(list[index], target) ? -1 : other;
+}
+
 // Assigns a combination (0 removes it). A combination another action uses is
 // refused: returns that action's index, else -1 after saving.
 inline int Assign(Action action, DWORD combo)
 {
+    std::lock_guard guard(g_lock);
     g_cachedAt = g_customAt = 0;
     if (const int other = FindAny(combo); other >= 0 && other != int(action))
         return other;

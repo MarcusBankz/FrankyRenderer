@@ -271,6 +271,11 @@ HRESULT ParseFormat(const AM_MEDIA_TYPE& type, MediaFormat& out)
         next.frame.aspectX = next.source.right - next.source.left;
         next.frame.aspectY = next.source.bottom - next.source.top;
     }
+    // Upstream d9e96f6: preserve pitch but exclude padding from shader input.
+    const int chroma = (1 << layout.chromaX) - 1;
+    const int visible = (int(next.source.right) + chroma) & ~chroma;
+    if (visible < next.frame.width)
+        next.frame.width = visible;
     auto& frame = next.frame;
     frame.color.primaries = frame.height <= 576
                                 ? (frame.height <= 480 ? PL_COLOR_PRIM_BT_601_525 : PL_COLOR_PRIM_BT_601_625)

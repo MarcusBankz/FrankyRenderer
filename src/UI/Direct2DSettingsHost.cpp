@@ -730,8 +730,22 @@ class Direct2DHostWindow
     HRESULT ApplyImported(const PlaceboSettings& candidate);
     // Key field on the Shortcuts page waiting for keys (D2DControl::shortcut), or -1.
     int m_shortcutCapture = -1;
+    static constexpr int ParameterShortcut = 0x7fffffff;
+    std::vector<Shortcuts::Custom> m_shortcutLeaves;
+    Shortcuts::Custom m_captureTarget;
+    bool m_parameterHotkeyEdited = false;
+    DWORD m_parameterHotkey = 0;
+    Shortcuts::Custom ParameterTarget() const
+    {
+        Shortcuts::Custom target;
+        target.page = L"Shaders";
+        target.card = ShaderCatalog[m_parameterShader].label;
+        target.name = L"On/Off";
+        return target;
+    }
+    bool CommitParameterHotkey();
     HHOOK m_captureHook = nullptr;
-    static inline HWND s_captureWindow = nullptr;
+    static inline thread_local HWND s_captureWindow = nullptr;
     static constexpr UINT CaptureKeyMessage = WM_APP + 0x5c1;
     static LRESULT CALLBACK CaptureProc(int, WPARAM, LPARAM);
     void StartShortcutCapture(int action);
@@ -1814,7 +1828,12 @@ LRESULT CALLBACK Direct2DHostWindow::ParameterFrameProc(HWND hwnd, UINT msg, WPA
         if (f->Valid())
         {
             auto* child = reinterpret_cast<Direct2DHostWindow*>(GetWindowLongPtrW(f->host,GWLP_USERDATA));
-            if (child) { child->EndEdit(); if (child->m_pending) child->Preview(); }
+            if (child)
+            {
+                child->StopShortcutCapture();
+                if (LOWORD(wp) == IDOK && !child->CommitParameterHotkey()) return 0;
+                child->EndEdit(); if (child->m_pending) child->Preview();
+            }
             if (LOWORD(wp) == IDCANCEL)
             {
                 auto& target = *f->source->m_pSettings;
@@ -1905,7 +1924,7 @@ void Direct2DHostWindow::OpenShaderParameters(int id)
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
     RECT owner = {}; GetWindowRect(m_hwnd,&owner);
     const int dpi = GetDpiForWindow(m_hwnd);
-    const int width = MulDiv(760,dpi,96), height = MulDiv(std::clamp(140+ShaderCatalog[id].count*70,280,740),dpi,96);
+    const int width = MulDiv(760,dpi,96), height = MulDiv(std::clamp(170+ShaderCatalog[id].count*70,310,770),dpi,96);
     HWND window = CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,ShaderDisplayName(id).c_str(),
         WS_POPUP|WS_THICKFRAME,owner.left+32,owner.top+32,width,height,
         GetAncestor(m_hwnd,GA_ROOT),nullptr,module,frame.get());
@@ -2014,6 +2033,23 @@ void Direct2DHostWindow::InitPages()
     StopNumberRepeat();
     ++m_generation;
     m_pages = PreviewPages(*m_pSettings);
+    m_shortcutLeaves = ShortcutsPage::g_leaves;
+    if (ParameterOnly() && ShaderListed(m_parameterShader))
+        for (auto& page : m_pages)
+            if (page.name == L"Shaders")
+                for (auto& card : page.cards)
+                    if (card.title == ShaderCatalog[m_parameterShader].label)
+                    {
+                        D2DControl hotkey;
+                        hotkey.name = L"Hotkey";
+                        hotkey.desc = L"Toggle Shader";
+                        hotkey.kind = ControlKind::Shortcut;
+                        hotkey.treeLevel = 1;
+                        hotkey.shortcut = ParameterShortcut;
+                        hotkey.get = [this] { return float(m_parameterHotkeyEdited ? m_parameterHotkey : Shortcuts::CustomCombo(ParameterTarget())); };
+                        hotkey.defaultValue = [] { return 0.f; };
+                        card.controls.push_back(std::move(hotkey));
+                    }
     if (m_shaderOnly)
     {
         std::erase_if(m_pages, [](const D2DPage& page) { return page.name != L"Shaders"; });
@@ -5216,11 +5252,16 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             }
             else if (h.type == HitRegion::ShortcutClear)
             {
-                if (c->shortcut >= Shortcuts::Count)
+                if (ParameterOnly() && c->shortcut == ParameterShortcut)
+                {
+                    m_parameterHotkey = 0;
+                    m_parameterHotkeyEdited = true;
+                }
+                else if (c->shortcut >= Shortcuts::Count)
                 {
                     const size_t leaf = size_t(c->shortcut - Shortcuts::Count);
-                    if (leaf < ShortcutsPage::g_leaves.size())
-                        Shortcuts::AssignTarget(ShortcutsPage::g_leaves[leaf], 0);
+                    if (leaf < m_shortcutLeaves.size())
+                        Shortcuts::AssignTarget(m_shortcutLeaves[leaf], 0);
                     ++ShortcutsPage::g_version; // counts in the groups
                 }
                 else
@@ -5467,8 +5508,11 @@ LRESULT CALLBACK Direct2DHostWindow::CaptureProc(int code, WPARAM w, LPARAM l)
 void Direct2DHostWindow::StartShortcutCapture(int action)
 {
     StopShortcutCapture();
-    if (action < 0 || action >= Shortcuts::Count + int(ShortcutsPage::g_leaves.size()))
+    const bool parameter = ParameterOnly() && action == ParameterShortcut;
+    if (action < 0 || (!parameter && action >= Shortcuts::Count + int(m_shortcutLeaves.size())))
         return;
+    if (parameter) m_captureTarget = ParameterTarget();
+    else if (action >= Shortcuts::Count) m_captureTarget = m_shortcutLeaves[size_t(action - Shortcuts::Count)];
     HMODULE module = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&CaptureProc),
@@ -5512,6 +5556,29 @@ static std::wstring ShortcutName(int index)
     return custom < list.size() ? ShortcutsPage::CustomLabel(list[custom]) : std::wstring();
 }
 
+bool Direct2DHostWindow::CommitParameterHotkey()
+{
+    if (!ParameterOnly() || !m_parameterHotkeyEdited) return true;
+    const auto target = ParameterTarget();
+    const int other = Shortcuts::AssignTarget(target, m_parameterHotkey);
+    if (other >= 0)
+    {
+        wchar_t text[256];
+        swprintf_s(text, Tr(L"%s is already used by \"%s\".").c_str(),
+                   Shortcuts::Format(m_parameterHotkey, KeyText).c_str(), ShortcutName(other).c_str());
+        ShowToast(text);
+        return false;
+    }
+    if (Shortcuts::CustomCombo(target) != m_parameterHotkey)
+    {
+        ShowToast(Tr(L"Could not save hotkey."));
+        return false;
+    }
+    m_parameterHotkeyEdited = false;
+    ++ShortcutsPage::g_version;
+    return true;
+}
+
 void Direct2DHostWindow::OnShortcutKey(UINT key, bool control, bool alt, bool shift)
 {
     const int action = m_shortcutCapture;
@@ -5525,13 +5592,15 @@ void Direct2DHostWindow::OnShortcutKey(UINT key, bool control, bool alt, bool sh
     const DWORD combo = (key == VK_DELETE || key == VK_BACK) && !control && !alt && !shift
                             ? 0
                             : Shortcuts::Combo(key, control, alt, shift);
-    const size_t leaf = size_t(action - Shortcuts::Count);
-    if (action >= Shortcuts::Count && leaf >= ShortcutsPage::g_leaves.size())
-        return;
-    const int other = action < Shortcuts::Count ? Shortcuts::Assign(Shortcuts::Action(action), combo)
-                                                : Shortcuts::AssignTarget(ShortcutsPage::g_leaves[leaf], combo);
+    const bool parameter = ParameterOnly() && action == ParameterShortcut;
+    const int other = parameter ? Shortcuts::TargetConflict(m_captureTarget, combo)
+                      : action < Shortcuts::Count ? Shortcuts::Assign(Shortcuts::Action(action), combo)
+                                                : Shortcuts::AssignTarget(m_captureTarget, combo);
     if (other < 0)
-        ++ShortcutsPage::g_version; // counts in the groups
+    {
+        if (parameter) { m_parameterHotkey = combo; m_parameterHotkeyEdited = true; }
+        else ++ShortcutsPage::g_version;
+    }
     if (other < 0 && !combo)
     {
         // Removed: keep waiting, so new keys can follow right away.
@@ -5658,6 +5727,7 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         CREATESTRUCTW* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
         static_cast<Direct2DHostWindow*>(cs->lpCreateParams)->m_hwnd = hwnd;
+        SetTimer(hwnd, 23, 250, nullptr);
         return TRUE;
     }
     case WM_APP + 301:
@@ -5829,6 +5899,12 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return 0;
     }
     case WM_TIMER:
+        if (pThis && wParam == 23)
+        {
+            if (pThis->m_shortcutsVersion != ShortcutsPage::g_version)
+                InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (pThis && wParam == 22) { pThis->RefreshShaderTest(); return 0; }
         if (pThis && wParam == 21) { pThis->ShowShaderTooltip(); return 0; }
         if (pThis && wParam == 18)

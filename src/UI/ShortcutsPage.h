@@ -2,6 +2,8 @@
 #include "Settings/Shortcuts.h"
 #include "UI/CustomShortcuts.h"
 #include <set>
+#include <atomic>
+#include <mutex>
 
 // The Shortcuts page: a tree like the menu. Renderer actions first, then each
 // menu page with its sections, settings and what a key does to them (On/Off,
@@ -11,13 +13,14 @@
 namespace ShortcutsPage
 {
 // Bumped when the tree changes, so the open menu rebuilds this page.
-inline int g_version = 0;
+inline std::atomic<int> g_version{0};
+inline std::recursive_mutex g_treeLock;
 // Open branches by path, e.g. "Scaling" or "Scaling|Scaling|Filters". Menu
 // state only.
 inline std::set<std::wstring> g_open;
 // The settings behind the key fields of the current tree; a field's shortcut
 // is Shortcuts::Count + its index here.
-inline std::vector<Shortcuts::Custom> g_leaves;
+inline thread_local std::vector<Shortcuts::Custom> g_leaves;
 
 inline constexpr const wchar_t* MenuPages[] = {L"General", L"Processing", L"Scaling", L"Color", L"HDR", L"Shaders"};
 
@@ -36,7 +39,7 @@ inline std::wstring MenuPage(const std::wstring& page)
 // "Scaling › Image Upscaler: Next" in the menu language.
 inline std::wstring CustomLabel(const Shortcuts::Custom& entry)
 {
-    static PlaceboSettings model;
+    static thread_local PlaceboSettings model;
     auto pages = BuildD2DPages(model);
     const auto* control = CustomShortcuts::Find(pages, entry);
     if (!control)
@@ -63,6 +66,7 @@ inline D2DControl Branch(const std::wstring& name, const std::wstring& path, int
     c.treeCount = count;
     c.action = [path](HWND)
     {
+        std::lock_guard guard(g_treeLock);
         if (!g_open.erase(path))
             g_open.insert(path);
         ++g_version;
@@ -100,6 +104,7 @@ inline constexpr const wchar_t* Toggles = L"Switches on or off; each press chang
 
 inline D2DPage Build()
 {
+    std::lock_guard guard(g_treeLock);
     using Shortcuts::Custom;
     using Shortcuts::CustomMode;
     D2DPage page{L"Shortcuts",
@@ -161,7 +166,7 @@ inline D2DPage Build()
     }
 
     // Every menu setting, in menu order.
-    static PlaceboSettings model;
+    static thread_local PlaceboSettings model;
     const auto pages = BuildD2DPages(model);
     for (const wchar_t* menu : MenuPages)
     {

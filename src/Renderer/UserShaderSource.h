@@ -63,6 +63,7 @@ struct ShaderFileTraits
     // The //!DESC names of its passes; libplacebo reports a pass by this name.
     std::vector<std::string> passes;
     uint32_t stageMask = 0;
+    std::vector<std::string> chromaPasses;
 };
 
 inline std::vector<std::string> ShaderPassNamesOfSource(std::string_view source)
@@ -101,7 +102,7 @@ inline ShaderFileTraits ShaderTraits(int id)
     }
     const auto source = LoadUserShaderSource(id);
     const ShaderFileTraits traits{
-        ShaderStageOfSource(source), ShaderScalesOfSource(source), ShaderPassNamesOfSource(source), ShaderStageMaskOfSource(source)};
+        ShaderStageOfSource(source), ShaderScalesOfSource(source), ShaderPassNamesOfSource(source), ShaderStageMaskOfSource(source), ShaderChromaPassesOfSource(source)};
     std::lock_guard guard(lock);
     known[key] = traits;
     return traits;

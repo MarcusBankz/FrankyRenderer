@@ -184,6 +184,7 @@ static PlaceboSettings Salvage(const PlaceboSettings& loaded)
         FIELD(displayPrimaries),
         FIELD(motionThreshold),
         FIELD(rtxSuperResolution),
+        FIELD(rtxMinimumScale),
         FIELD(rtxHdr),
         FIELD(useDolbyVision),
         FIELD(useHdr10Plus),
@@ -458,6 +459,10 @@ PlaceboSettings LoadSettings(const std::wstring& display)
         type == REG_DWORD && size == 4 && value <= std::size(ScalerChoices))
         settings.chromaScaler = static_cast<int>(value);
     size = 4;
+    if (key.Query(L"RtxMinimumScale", &type, reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
+        type == REG_DWORD && size == 4 && RtxMinimum::Valid(static_cast<int>(value)))
+        settings.rtxMinimumScale = static_cast<int>(value);
+    size = 4;
     value = 0;
     if (key.Query(L"ImagePosition", &type, reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
         type == REG_DWORD && size == 4 && value <= 2)
@@ -608,6 +613,8 @@ HRESULT ValidateSettings(const PlaceboSettings& s)
     if ((s.imageAnalysis != FALSE && s.imageAnalysis != TRUE) || s.statisticsTextScale < 50 ||
         s.statisticsTextScale > 200)
         return E_INVALIDARG;
+    if (!RtxMinimum::Valid(s.rtxMinimumScale))
+        return E_INVALIDARG;
     if ((s.rtxSuperResolution != FALSE && s.rtxSuperResolution != TRUE) || (s.rtxHdr != FALSE && s.rtxHdr != TRUE))
         return E_INVALIDARG;
     if ((s.useDolbyVision != FALSE && s.useDolbyVision != TRUE) || (s.useHdr10Plus != FALSE && s.useHdr10Plus != TRUE))
@@ -707,6 +714,7 @@ RenderSettings BackendSettings(const PlaceboSettings& s)
     out.softclipKnee = s.softclipKnee;
     out.showClipping = !!s.showClipping;
     out.adaptiveSharpen = !!s.adaptiveSharpen;
+    out.rtxMinimumScale = s.rtxMinimumScale;
     out.rtxSuperResolution = !!s.rtxSuperResolution;
     out.rtxHdr = !!s.rtxHdr;
     out.useDolbyVision = !!s.useDolbyVision;
@@ -849,6 +857,7 @@ static HRESULT WriteSettings(const PlaceboSettings& s)
     save(L"SoftclipKnee", REG_BINARY, &s.softclipKnee, 4);
     save(L"ShowClipping", REG_DWORD, &s.showClipping, 4);
     save(L"AdaptiveSharpen", REG_DWORD, &s.adaptiveSharpen, 4);
+    save(L"RtxMinimumScale", REG_DWORD, &s.rtxMinimumScale, 4);
     save(L"RtxSuperResolution", REG_DWORD, &s.rtxSuperResolution, 4);
     save(L"RtxHdr", REG_DWORD, &s.rtxHdr, 4);
     save(L"UseDolbyVision", REG_DWORD, &s.useDolbyVision, 4);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Renderer/RtxMinimum.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -95,6 +96,7 @@ struct RenderSettings
     bool adaptiveSharpen = false;
     float sharpenStrength = .5f;
     bool smoothMotion = false;
+    int rtxMinimumScale = RtxMinimum::Off;
     bool rtxSuperResolution = false, rtxHdr = false;
     bool useDolbyVision = true; // statistics: Dolby Vision left out by the setting
     bool useHdr10Plus = true;

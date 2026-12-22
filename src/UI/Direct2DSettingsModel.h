@@ -499,6 +499,17 @@ inline std::vector<D2DPage> BuildD2DPages(PlaceboSettings& s)
             L"RTX Video Super Resolution",
             &s.rtxSuperResolution,
             L"Request AI upscaling through the NVIDIA driver. Requires Super Resolution enabled in the NVIDIA app."));
+        auto minimum = D2DChoice(
+            s,
+            L"Minimum RTX Processing Scale",
+            &s.rtxMinimumScale,
+            {{RtxMinimum::Off, L"Off"}, {RtxMinimum::Auto, L"Auto"}, {101, L"1.01×"}, {102, L"1.02×"},
+             {105, L"1.05×"}, {110, L"1.10×"}, {115, L"1.15×"}, {125, L"1.25×"}, {150, L"1.50×"}, {200, L"2.00×"}},
+            L"Request a minimum intermediate upscale for RTX Video Super Resolution. Auto requests 1.01× only "
+            L"when the display size does not already qualify. The window and final display dimensions stay unchanged. "
+            L"Higher values increase GPU processing requirements.");
+        minimum.enabled = [&s] { return !!s.rtxSuperResolution; };
+        c.controls.push_back(std::move(minimum));
         for (int role = 0; role < 5; role++)
         {
             auto& f = s.scaling.filters[role];

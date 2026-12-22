@@ -1,4 +1,5 @@
 #pragma once
+#include "Renderer/RtxMinimum.h"
 #include "Renderer/Trace.h"
 #include "Renderer/RtxVideoProcessor.h"
 #include "Renderer/BackgroundCompile.h"
@@ -510,13 +511,20 @@ class RtxScaling
                                const pl_hook* const* hooks = nullptr,
                                int hookCount = 0,
                                uint64_t hookKey = 0,
-                               bool scaleFirst = false)
+                               bool scaleFirst = false,
+                               int minimumScale = RtxMinimum::Off)
     {
         if (!hooks || hookCount <= 0)
         {
             hooks = nullptr;
             hookCount = 0;
             hookKey = 0;
+        }
+        if (superResolution && minimumScale != RtxMinimum::Off)
+        {
+            const int w = int(std::ceil(std::abs(source.crop.x1 - source.crop.x0)));
+            const int h = int(std::ceil(std::abs(source.crop.y1 - source.crop.y0)));
+            RtxMinimum::Apply(minimumScale, w, h, outW, outH);
         }
         const Plan plan = Decide(
             source, outW, outH, superResolution, trueHdr, whole, native, hookCount > 0, scaleFirst, targetW, targetH);
@@ -590,6 +598,8 @@ class RtxScaling
                 saved->firstField == source.first_field && saved->hooks == hookKey)
             {
                 status = lastDirect ? L"cached · decoder picture" : L"cached · prepared";
+                if (upscale && minimumScale != RtxMinimum::Off)
+                    status += L" " + std::to_wstring(outW) + L"×" + std::to_wstring(outH);
                 status += HdrRefusal();
                 return saved;
             }
@@ -618,7 +628,8 @@ class RtxScaling
                        hooks,
                        hookCount,
                        hookKey,
-                       scaleFirst);
+                       scaleFirst,
+                       minimumScale);
         }
         if (FAILED(hr))
         {
@@ -836,6 +847,8 @@ class RtxScaling
         ++evaluations;
         mode = upscale && trueHdr ? L"Super Resolution + HDR" : trueHdr ? L"HDR" : L"Super Resolution";
         status = mode;
+        if (upscale && minimumScale != RtxMinimum::Off)
+            status += L" " + std::to_wstring(outW) + L"×" + std::to_wstring(outH);
         status += direct ? L" · decoder picture" : L" · prepared";
         if (hookKey)
             status += L" · shaders first";

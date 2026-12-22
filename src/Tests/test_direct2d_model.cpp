@@ -174,9 +174,15 @@ int wmain()
         auto& scaler = find(L"Scaling", L"Filters", L"Image Upscaler");
         auto& rtx = find(L"Scaling", L"Filters", L"RTX Video Super Resolution");
         Require(!rtx.headerToggle && !s.rtxSuperResolution, "RTX filter row defaults off");
+        auto& minimumScale = find(L"Scaling", L"Filters", L"Minimum RTX Processing Scale");
+        Require(!minimumScale.Enabled() && minimumScale.Value() == 100, "Minimum defaults off and disabled");
         rtx.set(1);
+        Require(minimumScale.Enabled() && minimumScale.choices.size() == 10, "Minimum scale choices");
+        minimumScale.set(105);
         Require(!scaler.Enabled(), "RTX owns image upscaling");
         rtx.reset();
+        Require(!minimumScale.Enabled() && minimumScale.Value() == 105, "Disabled minimum retains selection");
+        minimumScale.reset();
         Require(!s.rtxSuperResolution && scaler.Enabled(), "RTX reset restores normal scaler");
         bool documentedSupported = true;
         const int expectedCounts[] = {13, 11, 13, 11, 8};

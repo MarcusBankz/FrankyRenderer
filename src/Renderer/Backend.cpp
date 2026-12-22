@@ -1139,6 +1139,7 @@ struct PlaceboBackend::State
             if (!settings.rtxSuperResolution && !settings.rtxHdr)
                 rtx.Reset();
             else if (previous.rtxSuperResolution != settings.rtxSuperResolution || previous.rtxHdr != settings.rtxHdr ||
+                     previous.rtxMinimumScale != settings.rtxMinimumScale ||
                      previous.deinterlacing != settings.deinterlacing ||
                      previous.chromaUpscaler != settings.chromaUpscaler || scalingChanged || hdr10PlusChanged)
                 rtx.Invalidate();
@@ -2571,7 +2572,8 @@ struct PlaceboBackend::State
                                    rtxHooks,
                                    rtxHookCount + earlyHost,
                                    rtxHookKey,
-                                   true);
+                                   true,
+                                   settings.rtxMinimumScale);
             bool ready = bool(current);
             if (current)
                 rtxFrames.push_back(std::move(current));
@@ -2593,7 +2595,8 @@ struct PlaceboBackend::State
                                      rtxHooks,
                                      rtxHookCount + earlyHost,
                                      rtxHookKey,
-                                     true);
+                                     true,
+                                     settings.rtxMinimumScale);
                 ready = bool(mixed);
                 if (mixed)
                     rtxFrames.push_back(std::move(mixed));

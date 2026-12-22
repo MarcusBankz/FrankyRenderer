@@ -36,12 +36,22 @@ int wmain()
             Require(restoredDepth.displayDepth == depth, "Low dither depth was lost in INI round-trip");
             Require(BackendSettings(restoredDepth).displayDepth == depth, "Low dither depth was lost for backend");
         }
+        for (int scale : {0, 100, 101, 102, 105, 110, 115, 125, 150, 200})
+        {
+            original.rtxMinimumScale = scale;
+            const auto restored = SettingsIni::Parse(SettingsIni::Serialize(original));
+            Require(BackendSettings(restored).rtxMinimumScale == scale, "Minimum RTX scale round trip");
+        }
+        original.rtxMinimumScale = 103;
+        Require(FAILED(ValidateSettings(original)), "Invalid RTX scale accepted");
+        original.rtxMinimumScale = 105;
         original.rtxSuperResolution = TRUE;
         original.imageAnalysis = TRUE;
         original.statisticsTextScale = 150;
         original.clippingProtection = TRUE;
         auto legacy = SettingsIni::Parse(
             "[FrankyRenderer]\nFormatVersion=1\n[Renderer]\nhdrMode=0\nhdrPassthrough=1\nautoHdr=1\n");
+        Require(legacy.rtxMinimumScale == 100, "Legacy RTX minimum defaults off");
         Require(legacy.hdrMode == 1 && !legacy.autoHdr, "legacy Auto migrates without enabling Windows HDR");
         original.brightness = .125f;
         original.saturation = 1.2345678f;

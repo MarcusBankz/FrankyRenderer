@@ -129,6 +129,7 @@ int wmain(int argc, wchar_t** argv)
         legacy.brightness = .123f;
         legacy.smoothMotion = TRUE;
         legacy.rtxSuperResolution = TRUE;
+        legacy.rtxMinimumScale = 105;
         legacy.hdrMode = 1;
         legacy.hdrPassthrough = TRUE;
         legacy.userShaders.shaders[0].enabled = TRUE;
@@ -146,6 +147,7 @@ int wmain(int argc, wchar_t** argv)
         a.brightness = .25f;
         a.smoothMotion = FALSE;
         a.rtxSuperResolution = FALSE;
+        a.rtxMinimumScale = RtxMinimum::Auto;
         a.hdrMode = 2;
         a.hdrPassthrough = FALSE;
         a.userShaders.shaders[0].enabled = FALSE;

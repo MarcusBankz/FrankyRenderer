@@ -57,6 +57,7 @@ template <class F> void Visit(PlaceboSettings& s, F field)
     INI_FIELD(imagePosition);
     INI_FIELD(adaptiveSharpen);
     INI_FIELD(rtxSuperResolution);
+    INI_FIELD(rtxMinimumScale);
     INI_FIELD(rtxHdr);
     INI_FIELD(useDolbyVision);
     INI_FIELD(useHdr10Plus);

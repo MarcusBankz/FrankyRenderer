@@ -5,6 +5,25 @@
 int main()
 {
     using namespace RtxMinimum;
+    for (int target : {120, 240, 480, 960})
+    {
+        int w = 240, h = 320, x = target, y = target * 4 / 3;
+        assert(Prepare(200, w, h, x, y));
+        assert(w == 480 && h == 640);
+        assert(x == (target == 960 ? 960 : 486));
+        assert(y == (target == 960 ? 1280 : 648));
+    }
+    {
+        int w = 240, h = 320, x = 960, y = 1280;
+        assert(!Prepare(Off, w, h, x, y));
+        assert(!Prepare(103, w, h, x, y));
+        assert(Prepare(Auto, w, h, x, y));
+        assert(w == 244 && h == 324 && x == 960 && y == 1280);
+        w = 8192;
+        h = 8192;
+        assert(!Prepare(200, w, h, x, y));
+        assert(w == 8192 && h == 8192 && x == 960 && y == 1280);
+    }
     auto check = [](int scale, int w, int h, int x, int y, int expectedW, int expectedH)
     {
         Apply(scale, w, h, x, y);

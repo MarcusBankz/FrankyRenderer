@@ -31,6 +31,7 @@ class RtxScaling
         const pl_frame* next = nullptr;
         pl_field firstField = PL_FIELD_NONE;
         // The driver's number for this video frame and the picture size.
+        std::wstring dimensions;
         UINT index = 0;
         int width = 0, height = 0;
         // The shaders that ran in the conversion pass (see Get).
@@ -192,7 +193,7 @@ class RtxScaling
         float fullX = 0, fullY = 0;
         bool upscale = false, trueHdr = false, direct = false, preparedP010 = false, pq = false, bt2020 = false;
         // The conversion pass scales to the output size (issue #78).
-        bool scaled = false;
+        bool scaled = false, preUpscale = false;
         pl_rect2df pictureCrop = {};
         RtxVideoProcessor::InputKind kind = RtxVideoProcessor::InputKind::Rgba8;
     };
@@ -207,11 +208,15 @@ class RtxScaling
                 bool hooks,
                 bool scaleFirst = false,
                 int targetW = 0,
-                int targetH = 0) const
+                int targetH = 0,
+                int minimumScale = RtxMinimum::Off) const
     {
         Plan p;
-        const int w = p.w = int(std::ceil(std::abs(source.crop.x1 - source.crop.x0)));
-        const int h = p.h = int(std::ceil(std::abs(source.crop.y1 - source.crop.y0)));
+        int w = int(std::ceil(std::abs(source.crop.x1 - source.crop.x0)));
+        int h = int(std::ceil(std::abs(source.crop.y1 - source.crop.y0)));
+        p.preUpscale = superResolution && RtxMinimum::Prepare(minimumScale, w, h, outW, outH);
+        p.w = w;
+        p.h = h;
         trueHdr = p.trueHdr = trueHdr && !pl_color_space_is_hdr(&source.color) && SUCCEEDED(hdrRefused);
         const bool upscale = p.upscale =
             superResolution && w >= 1 && h >= 1 && outW >= w && outH >= h && (outW > w || outH > h);
@@ -241,7 +246,7 @@ class RtxScaling
             native->GetDesc(&nativeDesc);
         // Shaders need libplacebo's pass, so no decoder picture then.
         const bool direct = p.direct =
-            native && !exactSdr && !hooks &&
+            native && !(superResolution && minimumScale != RtxMinimum::Off) && !exactSdr && !hooks &&
             (nativeDesc.Format == DXGI_FORMAT_P010 || nativeDesc.Format == DXGI_FORMAT_NV12) &&
             nativeDesc.ArraySize == 1 && source.field == PL_FIELD_NONE;
         const pl_rect2df full = whole ? *whole : source.crop;
@@ -250,7 +255,15 @@ class RtxScaling
         p.inW = direct ? int(nativeDesc.Width) : std::max(w, int(std::ceil(std::abs(full.x1 - full.x0))));
         p.inH = direct ? int(nativeDesc.Height) : std::max(h, int(std::ceil(std::abs(full.y1 - full.y0))));
         p.pictureCrop = {p.fullX, p.fullY, p.fullX + float(p.inW), p.fullY + float(p.inH)};
-        if (scaled)
+        if (p.preUpscale)
+        {
+            // Read the visible crop and fill an exact-size processor input, including for P010.
+            p.inW = w;
+            p.inH = h;
+            p.fullX = p.fullY = 0;
+            p.pictureCrop = source.crop;
+        }
+        else if (scaled)
         {
             // The scaled picture in the corner of an input as large as the
             // whole target: a new crop only renders it again.
@@ -520,14 +533,8 @@ class RtxScaling
             hookCount = 0;
             hookKey = 0;
         }
-        if (superResolution && minimumScale != RtxMinimum::Off)
-        {
-            const int w = int(std::ceil(std::abs(source.crop.x1 - source.crop.x0)));
-            const int h = int(std::ceil(std::abs(source.crop.y1 - source.crop.y0)));
-            RtxMinimum::Apply(minimumScale, w, h, outW, outH);
-        }
-        const Plan plan = Decide(
-            source, outW, outH, superResolution, trueHdr, whole, native, hookCount > 0, scaleFirst, targetW, targetH);
+        const Plan plan = Decide(source, outW, outH, superResolution, trueHdr, whole, native,
+                                 hookCount > 0, scaleFirst, targetW, targetH, minimumScale);
         if (!plan.bypass.empty() && !plan.lateBypass)
         {
             status = plan.bypass;
@@ -554,11 +561,11 @@ class RtxScaling
         // The part of the full picture to process.
         // A scaled picture lies in the input's corner.
         const LONG left =
-            plan.scaled
+            (plan.scaled || plan.preUpscale)
                 ? 0
                 : std::clamp(LONG(std::lround(std::min(source.crop.x0, source.crop.x1) - fullX)), 0L, LONG(inW));
         const LONG top =
-            plan.scaled
+            (plan.scaled || plan.preUpscale)
                 ? 0
                 : std::clamp(LONG(std::lround(std::min(source.crop.y0, source.crop.y1) - fullY)), 0L, LONG(inH));
         const RECT sourceRect = {left, top, std::min(LONG(inW), left + w), std::min(LONG(inH), top + h)};
@@ -598,8 +605,7 @@ class RtxScaling
                 saved->firstField == source.first_field && saved->hooks == hookKey)
             {
                 status = lastDirect ? L"cached · decoder picture" : L"cached · prepared";
-                if (upscale && minimumScale != RtxMinimum::Off)
-                    status += L" " + std::to_wstring(outW) + L"×" + std::to_wstring(outH);
+                status += saved->dimensions;
                 status += HdrRefusal();
                 return saved;
             }
@@ -637,6 +643,7 @@ class RtxScaling
             return {};
         }
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> picture, preparedView;
+        ID3D11Texture2D* submitted = direct ? native : processor.Input();
         if (direct)
         {
             for (const auto& known : nativeViews)
@@ -703,6 +710,7 @@ class RtxScaling
                 pooled = &preparedPool[preparedNext];
                 preparedNext = (preparedNext + 1) % preparedPool.size();
                 preparedView = pooled->view;
+                submitted = pooled->texture.Get();
             }
             // One plane: RGBA for 8 bits, RGB or Y410 (written as R10G10B10A2) for 10.
             if (!input && !pooled)
@@ -730,6 +738,11 @@ class RtxScaling
                 prepared.planes[1].texture = pooled->planes[1];
             pl_color_map_params mapping;
             pl_render_params conversion = ConversionParams(options, mapping, plan.scaled);
+            if (plan.preUpscale)
+            {
+                conversion.upscaler = conversion.downscaler = &pl_filter_bilinear;
+                conversion.dynamic_constants = true;
+            }
             conversion.hooks = hooks;
             conversion.num_hooks = hookCount;
             auto convert = [&]() { return pl_render_image(converter, &picture, &prepared, &conversion); };
@@ -828,6 +841,19 @@ class RtxScaling
                 return {};
             }
         }
+        if (upscale)
+        {
+            D3D11_TEXTURE2D_DESC src = {}, dst = {};
+            submitted->GetDesc(&src);
+            saved->pixels->GetDesc(&dst);
+            if (plan.preUpscale && (src.Width != UINT(inW) || src.Height != UINT(inH)))
+            {
+                status = L"off (unexpected RTX input texture size)";
+                return {};
+            }
+            saved->dimensions = L" in " + std::to_wstring(src.Width) + L"×" + std::to_wstring(src.Height) +
+                                L" out " + std::to_wstring(dst.Width) + L"×" + std::to_wstring(dst.Height);
+        }
         // Like MPC Video Renderer: the driver writes into the frame's own
         // texture; no copy that could start before RTX finished.
         hr = processor.Evaluate(index, saved->view.Get(), &sourceRect, &destinationRect, picture.Get());
@@ -847,8 +873,7 @@ class RtxScaling
         ++evaluations;
         mode = upscale && trueHdr ? L"Super Resolution + HDR" : trueHdr ? L"HDR" : L"Super Resolution";
         status = mode;
-        if (upscale && minimumScale != RtxMinimum::Off)
-            status += L" " + std::to_wstring(outW) + L"×" + std::to_wstring(outH);
+        status += saved->dimensions;
         status += direct ? L" · decoder picture" : L" · prepared";
         if (hookKey)
             status += L" · shaders first";

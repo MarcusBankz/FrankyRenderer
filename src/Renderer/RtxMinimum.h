@@ -10,7 +10,7 @@ constexpr bool Valid(int percent)
            percent == 110 || percent == 115 || percent == 125 || percent == 150 || percent == 200;
 }
 
-// Change only the intermediate GPU output. Auto preserves any eligible natural upscale.
+// Compute an even-sized minimum, preserving larger targets.
 constexpr void Apply(int percent, int w, int h, int& outW, int& outH)
 {
     constexpr int limit = 16384;
@@ -31,5 +31,25 @@ constexpr void Apply(int percent, int w, int h, int& outW, int& outH)
         outW = width;
     if (outH < height)
         outH = height;
+}
+
+// Size the input independently of the window. RTX must still enlarge that input.
+constexpr bool Prepare(int percent, int& w, int& h, int& outW, int& outH)
+{
+    if (percent == Off || outW < 1 || outH < 1 || outW > 16384 || outH > 16384)
+        return false;
+    int x = w, y = h;
+    Apply(percent, w, h, x, y);
+    if (x <= w || y <= h)
+        return false;
+    int dstW = outW, dstH = outH;
+    Apply(Auto, x, y, dstW, dstH);
+    if (dstW < x || dstH < y || (dstW == x && dstH == y))
+        return false;
+    w = x;
+    h = y;
+    outW = dstW;
+    outH = dstH;
+    return true;
 }
 }

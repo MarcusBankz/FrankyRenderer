@@ -446,7 +446,20 @@ inline void Refresh()
             info = EmptyShaderSlot;
             info.file = slot.file.c_str();
             info.label = slot.label.c_str();
-            slot.category = L"Uncategorized";
+            // Conservative defaults for recognized shader families; user metadata takes precedence.
+            const auto name = Lower(entry.label);
+            const auto has = [&](const wchar_t* token) { return name.find(token) != name.npos; };
+            if (has(L"deband")) slot.category = L"Debanding";
+            else if (has(L"antiring") || has(L"anti-ringing") || has(L"clamp_highlights")) slot.category = L"Anti-Ringing";
+            else if (has(L"denoise")) slot.category = L"Denoising";
+            else if (has(L"downscaler")) slot.category = L"Image Downscaling";
+            else if (has(L"chroma-reconstruct") || has(L"chroma_upscale") || has(L"cfl")) slot.category = L"Chroma Upscaling";
+            else if (has(L"adaptive-sharpen") || has(L"nvsharpen") || has(L"luma sharpen") || has(L"lumasharpen")) slot.category = L"Sharpening";
+            else if (has(L"anime4k") && has(L"upscale")) slot.category = L"Anime Upscaling";
+            else if (has(L"anime4k") && (has(L"restore") || has(L"deblur"))) slot.category = L"Artifact Removal";
+            else if (has(L"fsrcnnx") || has(L"nnedi3") || has(L"ravu") || has(L"nvscaler") || has(L"ssimsuperres") || has(L"cas-scaled") || name == L"fsr") slot.category = L"Image Upscaling";
+            else if (has(L"vibrance") || name == L"bsat" || has(L"bshadows")) slot.category = L"Color Correction";
+            else slot.category = L"Uncategorized";
             info.category = slot.category.c_str();
             info.help = slot.description.empty() ? L"No shader description available." : slot.description.c_str();
             info.count = slot.count;

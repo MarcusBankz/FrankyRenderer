@@ -314,6 +314,7 @@ struct HitRegion
         PopupDrag,
         ShaderItem,
         ShaderToggle,
+        ShaderFavorite,
         ShaderOptions,
         TabClose,
         ChoiceTab,
@@ -861,7 +862,32 @@ class Direct2DHostWindow
     D2D1_RECT_F m_shaderHeader = {};
     float m_shaderDividers[4] = {}, m_shaderFractions[4] = {-1.f, -1.f, -1.f, -1.f};
     float m_shaderFitWidths[4] = {};
-    int m_shaderHotkeyFilter = 0;
+    int m_shaderHotkeyFilter = 0, m_shaderFavoriteFilter = 0;
+    static constexpr float ShaderStarWidth = 26.f;
+    static std::wstring ShaderFavoriteKey(int id)
+    {
+        return CustomShaders::Wide(ShaderCatalog[id].file) + L"|Favorite";
+    }
+    static bool IsShaderFavorite(int id)
+    {
+        DWORD value = 0, bytes = sizeof(value);
+        const auto path = SettingsStore::Root() + L"\\ShaderMetadata";
+        return SettingsStore::Get(path, ShaderFavoriteKey(id).c_str(), REG_DWORD, &value, &bytes) == ERROR_SUCCESS && value != 0;
+    }
+    void ToggleShaderFavorite(int id)
+    {
+        const auto path = SettingsStore::Root() + L"\\ShaderMetadata";
+        DWORD value = IsShaderFavorite(id) ? 0 : 1;
+        SettingsStore::Put(path, ShaderFavoriteKey(id).c_str(), REG_DWORD, &value, sizeof(value));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+    void SortShaderFavorites()
+    {
+        m_shaderSort = m_shaderSort == 10 ? 11 : 10;
+        StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), DWORD(m_shaderSort));
+        m_shaderOffset = 0;
+        InvalidateRect(m_hwnd,nullptr,FALSE);
+    }
     static Shortcuts::Custom ShaderHotkeyTarget(int id)
     {
         Shortcuts::Custom target;
@@ -888,8 +914,8 @@ class Direct2DHostWindow
         const float span = m_shaderHeader.right - m_shaderHeader.left;
         if (span <= 0.f) return;
         const float minimum[] = {60.f, 55.f, 50.f, 55.f, 80.f};
-        const float factor = std::min(1.f, span / 300.f);
-        const float lo = (i == 0 ? m_shaderHeader.left : m_shaderDividers[i-1]) + minimum[i]*factor;
+        const float factor = std::min(1.f, std::max(0.f,span-ShaderStarWidth) / 300.f);
+        const float lo = (i == 0 ? m_shaderHeader.left + ShaderStarWidth : m_shaderDividers[i-1]) + minimum[i]*factor;
         const float hi = (i == 3 ? m_shaderHeader.right : m_shaderDividers[i+1]) - minimum[i+1]*factor;
         for (int j = 0; j < 4; ++j) m_shaderFractions[j] = (m_shaderDividers[j] - m_shaderHeader.left) / span;
         if (lo <= hi) m_shaderFractions[i] = (std::clamp(x,lo,hi)-m_shaderHeader.left)/span;
@@ -1009,17 +1035,19 @@ class Direct2DHostWindow
         RECT anchor = {LONG(rect.left * Scale()), LONG(rect.top * Scale()), LONG(rect.right * Scale()), LONG(rect.bottom * Scale())};
         MapWindowPoints(m_hwnd, nullptr, reinterpret_cast<POINT*>(&anchor), 2);
         auto apply = [&](UINT cmd) {
-            if (cmd >= 100 && cmd < 110) m_shaderSort = int(cmd - 100);
+            if (cmd >= 100 && cmd < 112) m_shaderSort = int(cmd - 100);
             else if (cmd >= 200 && cmd < 200 + std::size(CategoryFilters)) m_shaderCategories ^= 1UL << (cmd - 200);
             else if (cmd == 250) m_shaderCategories = 0;
             else if (cmd >= 300 && cmd < 308) m_shaderStages ^= 1UL << (cmd - 300);
             else if (cmd == 308) m_shaderStages = 0;
             else if (cmd >= 400 && cmd < 403) m_shaderStatus = int(cmd - 400);
             else if (cmd >= 410 && cmd < 413) m_shaderHotkeyFilter = int(cmd - 410);
-            else if (cmd == 500) { m_shaderHotkeyFilter = m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
+            else if (cmd >= 420 && cmd < 423) m_shaderFavoriteFilter = int(cmd - 420);
+            else if (cmd == 500) { m_shaderFavoriteFilter = m_shaderHotkeyFilter = m_shaderSort = m_shaderStatus = 0; m_shaderStages = m_shaderCategories = 0; }
             StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), DWORD(m_shaderSort));
             StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), DWORD(m_shaderStatus));
             StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderHotkeyFilter", L"PopupShaderHotkeyFilter"), DWORD(m_shaderHotkeyFilter));
+            StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderFavoriteFilter", L"PopupShaderFavoriteFilter"), DWORD(m_shaderFavoriteFilter));
             StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderStages", L"PopupShaderStages"), m_shaderStages);
             StatisticsWindowPreferences::Write(ShaderPref(L"MainShaderCategories", L"PopupShaderCategories"), m_shaderCategories);
             m_shaderOffset = 0;
@@ -1028,11 +1056,11 @@ class Direct2DHostWindow
         while (*alive)
         {
             ChoicePopup root;
-            root.labels = {L"Sort by  ›", L"Filter by Category  ›", L"Filter by Stage  ›", L"Filter by Status  ›", L"Filter by Hotkey  ›", L"Reset all filters", L"Done"};
-            root.hoverHelp = {L"Change visual list order without changing the rendering chain.", L"Filter by shader purpose.", L"Filter by declared processing hooks.", L"Filter by enabled or disabled state.", L"Filter by assigned shortcut.", L"Clear all filters and restore default sorting.", L"Close the filter menu."};
+            root.labels = {L"Sort by  ›", L"Filter by Category  ›", L"Filter by Stage  ›", L"Filter by Status  ›", L"Filter by Hotkey  ›", L"Filter by Favorites  ›", L"Reset all filters", L"Done"};
+            root.hoverHelp = {L"Change visual list order without changing the rendering chain.", L"Filter by shader purpose.", L"Filter by declared processing hooks.", L"Filter by enabled or disabled state.", L"Filter by assigned shortcut.", L"Filter by favorites.", L"Clear all filters and restore default sorting.", L"Close the filter menu."};
             const int group = root.Show(m_hwnd, anchor, Scale());
-            if (!*alive || group < 0 || group == 6) return;
-            if (group == 5) { apply(500); continue; }
+            if (!*alive || group < 0 || group == 7) return;
+            if (group == 6) { apply(500); continue; }
             ChoicePopup sub;
             sub.labels.push_back(L"‹ Back");
             std::vector<UINT> ids = {0};
@@ -1046,6 +1074,7 @@ class Direct2DHostWindow
                     else if(cmd>=300 && cmd<308) match=bool(StageMask(id)&(1UL<<(cmd-300)));
                     else if(cmd==401 || cmd==402) match=(m_pSettings->userShaders.shaders[id].enabled!=0)==(cmd==401);
                     else if(cmd==411 || cmd==412) match=(!ShaderHotkeyText(id).empty())==(cmd==411);
+                    else if(cmd==421 || cmd==422) match=IsShaderFavorite(id)==(cmd==421);
                     n += match;
                 }
                 return n;
@@ -1070,14 +1099,14 @@ class Direct2DHostWindow
                 L"Smooths or blurs image detail.", L"Applies creative or specialized visual effects."};
             const wchar_t* sortHelp[] = {L"Alphabetical by display name.",L"Reverse alphabetical by display name.",
                 L"Groups by primary category.",L"Groups by earliest processing stage.",
-                L"Shows enabled shaders first.",L"Shows disabled shaders first.", L"Reverse alphabetical by category.", L"Reverse processing stage order.", L"Assigned shortcuts first.", L"Unassigned shortcuts first."};
+                L"Shows enabled shaders first.",L"Shows disabled shaders first.", L"Reverse alphabetical by category.", L"Reverse processing stage order.", L"Assigned shortcuts first.", L"Unassigned shortcuts first.", L"Favorites first.", L"Non-favorites first."};
             sub.hoverHelp.push_back(L"Return to the filter menu.");
             auto add = [&](const wchar_t* name, UINT cmd) {
                 std::wstring label = name;
                 if(group!=0) label += L"  (" + std::to_wstring(count(cmd)) + L")";
                 sub.labels.push_back(label); ids.push_back(cmd);
                 std::wstring help;
-                if(cmd>=100 && cmd<110) help=sortHelp[cmd-100];
+                if(cmd>=100 && cmd<112) help=sortHelp[cmd-100];
                 else if(cmd>=200 && cmd<200+std::size(CategoryFilters)) help=categoryHelp[cmd-200];
                 else if(cmd>=300 && cmd<308) help=stageHelp[cmd-300];
                 else if(cmd==401) help=L"Shaders whose enable switch is on.";
@@ -1087,8 +1116,8 @@ class Direct2DHostWindow
             };
             if (group == 0)
             {
-                const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)", L"Category (Z-A)", L"Processing Stage (Descending)", L"Hotkey (Assigned First)", L"Hotkey (Unassigned First)"};
-                for (int i=0;i<10;++i) add(sorts[i],100+i);
+                const wchar_t* sorts[] = {L"Name (A-Z)", L"Name (Z-A)", L"Category", L"Processing Stage", L"Status (Enabled First)", L"Status (Disabled First)", L"Category (Z-A)", L"Processing Stage (Descending)", L"Hotkey (Assigned First)", L"Hotkey (Unassigned First)", L"Favorites First", L"Non-favorites First"};
+                for (int i=0;i<12;++i) add(sorts[i],100+i);
             }
             if (group == 1)
             {
@@ -1102,15 +1131,17 @@ class Direct2DHostWindow
             }
             if(group==3) { add(L"All",400); add(L"Enabled",401); add(L"Disabled",402); }
             if(group==4) { add(L"All",410); add(L"Assigned",411); add(L"Unassigned",412); }
+            if(group==5) { add(L"All",420); add(L"Favorites",421); add(L"Non-favorites",422); }
             sub.isChecked = [&](int i) {
                 const UINT cmd=ids[i];
-                if(cmd>=100 && cmd<110) return m_shaderSort==int(cmd-100);
+                if(cmd>=100 && cmd<112) return m_shaderSort==int(cmd-100);
                 if(cmd>=200 && cmd<200+std::size(CategoryFilters)) return bool(m_shaderCategories & (1UL<<(cmd-200)));
                 if(cmd==250) return !m_shaderCategories;
                 if(cmd>=300 && cmd<308) return bool(m_shaderStages & (1UL<<(cmd-300)));
                 if(cmd==308) return !m_shaderStages;
                 if(cmd>=400 && cmd<403) return m_shaderStatus==int(cmd-400);
                 if(cmd>=410 && cmd<413) return m_shaderHotkeyFilter==int(cmd-410);
+                if(cmd>=420 && cmd<423) return m_shaderFavoriteFilter==int(cmd-420);
                 return false;
             };
             sub.onChoose = [&](int i) { if(!*alive || !i) return true; apply(ids[i]); return false; };
@@ -1397,11 +1428,19 @@ class Direct2DHostWindow
             if (ignoredGroup != 3 && m_shaderStatus && enabled != (m_shaderStatus == 1)) return true;
             if (ignoredGroup != 2 && m_shaderStages && !(m_shaderStages & StageMask(id))) return true;
             if (ignoredGroup != 4 && m_shaderHotkeyFilter && (!ShaderHotkeyText(id).empty()) != (m_shaderHotkeyFilter == 1)) return true;
+            if (ignoredGroup != 5 && m_shaderFavoriteFilter && IsShaderFavorite(id) != (m_shaderFavoriteFilter == 1)) return true;
             return ignoredGroup != 1 && m_shaderCategories && !(m_shaderCategories & CategoryMask(id));
         });
         if (m_shaderSort == 1) std::reverse(ids.begin(), ids.end());
         else if (m_shaderSort >= 2)
         {
+            if (m_shaderSort >= 10)
+            {
+                std::map<int,bool> favorites;
+                for (int id : ids) favorites.emplace(id,IsShaderFavorite(id));
+                std::stable_sort(ids.begin(), ids.end(), [&](int a,int b) { return int(favorites.at(a)==(m_shaderSort==11)) < int(favorites.at(b)==(m_shaderSort==11)); });
+                return ids;
+            }
             if (m_shaderSort >= 8)
             {
                 std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) { const auto x = ShaderHotkeyText(a), y = ShaderHotkeyText(b); if (x.empty() != y.empty()) return m_shaderSort == 8 ? !x.empty() : x.empty(); return _wcsicmp(x.c_str(),y.c_str()) < 0; });
@@ -1478,9 +1517,10 @@ class Direct2DHostWindow
         }
         else if (!m_editing.empty())
             LoadEditTarget();
-        m_shaderSort = int(std::min(9UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), 0)));
+        m_shaderSort = int(std::min(11UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderSort", L"PopupShaderSort"), 0)));
         m_shaderStatus = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderStatus", L"PopupShaderStatus"), 0)));
         m_shaderHotkeyFilter = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderHotkeyFilter", L"PopupShaderHotkeyFilter"), 0)));
+        m_shaderFavoriteFilter = int(std::min(2UL, StatisticsWindowPreferences::Read(ShaderPref(L"MainShaderFavoriteFilter", L"PopupShaderFavoriteFilter"), 0)));
         for (int i = 0; i < 4; ++i)
         {
             const auto key = std::wstring(ShaderPref(L"MainShaderColumn", L"PopupShaderColumn")) + std::to_wstring(i);
@@ -2702,7 +2742,7 @@ void Direct2DHostWindow::Render()
                 m_shaderSearchBox = D2D1::RectF(searchX, searchY, searchX + width, searchY + 30.f);
                 DrawSearchBox(m_shaderSearchBox, true);
                 const auto filter = D2D1::RectF(m_shaderSearchBox.right + 6, searchY, m_shaderSearchBox.right + 36, searchY + 30);
-                const bool active = m_shaderSort || m_shaderStatus || m_shaderStages || m_shaderCategories || m_shaderHotkeyFilter;
+                const bool active = m_shaderSort || m_shaderStatus || m_shaderStages || m_shaderCategories || m_shaderHotkeyFilter || m_shaderFavoriteFilter;
                 m_pRenderTarget->FillRoundedRectangle(D2D1::RoundedRect(filter, 6, 6), active ? m_brushActiveBg.Get() : m_brushInputBg.Get());
                 auto brush = active ? m_brushAccent.Get() : m_brushTextMuted.Get();
                 for (int line = 0; line < 3; ++line)
@@ -2958,10 +2998,10 @@ void Direct2DHostWindow::Render()
         if (span > 0.f)
         {
             const float minimum[] = {60.f, 55.f, 50.f, 55.f, 80.f};
-            const float factor = std::min(1.f,span/300.f);
+            const float factor = std::min(1.f,std::max(0.f,span-ShaderStarWidth)/300.f);
             const float hotkeyWidth = std::min(110.f,span*.16f);
             float d[] = {categoryLeft-4.f, stageLeft-4.f-hotkeyWidth, stageRight+4.f-hotkeyWidth, stageRight+4.f};
-            float previous = rowLeft;
+            float previous = rowLeft+ShaderStarWidth;
             for (int i=0;i<4;++i)
             {
                 if (m_shaderFractions[i]>=0.f) d[i]=rowLeft+span*m_shaderFractions[i];
@@ -2989,15 +3029,16 @@ void Direct2DHostWindow::Render()
             const std::wstring_view name(label);
             const int column = name == L"Shader" ? 0 : name == L"Category" ? 1 : name == L"Stage" ? 2 : name == L"Hotkey" ? 3 : 4;
             const int asc[] = {0, 2, 3, 8, 4}, desc[] = {1, 6, 7, 9, 5};
-            if (m_shaderSort == asc[column]) text += L" ↑";
-            else if (m_shaderSort == desc[column]) text += L" ↓";
+            if (name != L"☆" && name != L"★ ↑" && name != L"★ ↓" && m_shaderSort == asc[column]) text += L" ↑";
+            else if (name != L"☆" && name != L"★ ↑" && name != L"★ ↓" && m_shaderSort == desc[column]) text += L" ↓";
             m_fmtNav->SetTextAlignment(centered ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
             m_pRenderTarget->DrawText(text.c_str(), UINT32(text.size()), m_fmtNav.Get(),
                 D2D1::RectF(left,columnY+3.f,right,columnY+25.f),m_brushTextMuted.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         };
         m_pRenderTarget->FillRectangle(D2D1::RectF(contentX,columnY,contentX+contentW,columnY+28.f),m_brushBgCard.Get());
-        header(L"Shader",rowLeft+12.f,std::max(rowLeft+12.f,categoryLeft-8.f),false);
+        header(m_shaderSort==10?L"★ ↑":m_shaderSort==11?L"★ ↓":L"☆",rowLeft,rowLeft+ShaderStarWidth,true);
+        header(L"Shader",rowLeft+ShaderStarWidth+12.f,std::max(rowLeft+12.f,categoryLeft-8.f),false);
         header(L"Category",categoryLeft,categoryRight,true);
         header(L"Stage",stageLeft,stageRight,true);
         header(L"Hotkey",m_shaderDividers[2]+4.f,m_shaderDividers[3]-4.f,true);
@@ -3048,7 +3089,20 @@ void Direct2DHostWindow::Render()
             const bool on = m_pSettings->userShaders.shaders[id].enabled != 0;
             std::wstring text = ShaderDisplayName(id);
             auto label = r;
-            label.left += 12;
+            const bool favorite = IsShaderFavorite(id);
+            const wchar_t* star = favorite ? L"★" : L"☆";
+            ComPtr<ID2D1SolidColorBrush> gold;
+            if (favorite) m_pRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0xD9A629), gold.GetAddressOf());
+            const auto starRect = D2D1::RectF(r.left,r.top,r.left+ShaderStarWidth,r.bottom);
+            m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_pRenderTarget->DrawText(star,1,m_fmtNav.Get(),starRect,gold.Get() ? gold.Get() : m_brushTextMuted.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            m_fmtNav->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            HitRegion favoriteHit;
+            favoriteHit.type = HitRegion::ShaderFavorite;
+            favoriteHit.rect = starRect;
+            favoriteHit.pageIndex = id;
+            m_hitRegions.push_back(favoriteHit);
+            label.left += 12 + ShaderStarWidth;
             label.top += 7;
             label.right = std::max(label.left, categoryLeft - 8.f);
             const auto oldWrap = m_fmtNav->GetWordWrapping();
@@ -5088,6 +5142,7 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
     }
     if (m_shaderHeader.right > m_shaderHeader.left && x >= m_shaderHeader.left && x <= m_shaderHeader.right && y >= m_shaderHeader.top && y <= m_shaderHeader.bottom)
     {
+        if (x < m_shaderHeader.left + ShaderStarWidth) { SortShaderFavorites(); return; }
         const int divider = ShaderDivider(x,y);
         if (divider >= 0) { m_shaderColumnDrag = divider; SetCapture(m_hwnd); }
         else SortShaderColumn(x < m_shaderDividers[0] ? 0 : x < m_shaderDividers[1] ? 1 : x < m_shaderDividers[2] ? 2 : x < m_shaderDividers[3] ? 3 : 4);
@@ -5256,6 +5311,11 @@ void Direct2DHostWindow::OnLButtonDown(float x, float y)
             m_selectedShader = h.pageIndex;
             InvalidateRect(m_hwnd,nullptr,FALSE);
             OpenShaderParameters(h.pageIndex);
+            return;
+        }
+        else if (h.type == HitRegion::ShaderFavorite)
+        {
+            ToggleShaderFavorite(h.pageIndex);
             return;
         }
         else if (h.type == HitRegion::ShaderToggle)
@@ -6017,13 +6077,13 @@ LRESULT CALLBACK Direct2DHostWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
             float x = float(GET_X_LPARAM(lParam)) / pThis->Scale(), y = float(GET_Y_LPARAM(lParam)) / pThis->Scale();
             if (const int divider = pThis->ShaderDivider(x,y); divider >= 0)
             {
-                pThis->SetShaderDivider(divider,(divider==0?pThis->m_shaderHeader.left:pThis->m_shaderDividers[divider-1])+pThis->m_shaderFitWidths[divider]);
+                pThis->SetShaderDivider(divider,(divider==0?pThis->m_shaderHeader.left+ShaderStarWidth:pThis->m_shaderDividers[divider-1])+pThis->m_shaderFitWidths[divider]);
                 pThis->SaveShaderWidths();
                 InvalidateRect(hwnd,nullptr,FALSE); return 0;
             }
             bool toggled = false;
             for (const auto& h : pThis->m_hitRegions)
-                if (h.type == HitRegion::ShaderOptions && x >= h.rect.left && x <= h.rect.right &&
+                if ((h.type == HitRegion::ShaderOptions || h.type == HitRegion::ShaderFavorite) && x >= h.rect.left && x <= h.rect.right &&
                     y >= h.rect.top && y <= h.rect.bottom)
                     return 0;
             for (const auto& h : pThis->m_hitRegions)
